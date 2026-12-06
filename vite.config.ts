@@ -22,6 +22,13 @@ export default defineConfig(() => {
           display: 'standalone',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
+          related_applications: [
+            {
+              platform: 'webapp',
+              url: 'https://guru.smpitpondokduta.sch.id/manifest.json',
+            },
+          ],
           icons: [
             {
               src: '/pwa-192x192.png',

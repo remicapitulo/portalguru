@@ -18,6 +18,7 @@ import { ReportPrintView } from './components/ReportPrintView';
 import { UpdateEflyerView } from './components/UpdateEflyerView';
 import { PenilaianView } from './components/PenilaianView';
 import { KetidakhadiranView } from './components/KetidakhadiranView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { isAdminOrKepsek, isTendikOrOBRole } from './utils/roles';
 
 const VALID_TABS: ReadonlyArray<NavItem | 'report-print'> = [
@@ -455,6 +456,8 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* Floating PWA Install Button (Auto-hides if installed) */}
+      <PWAInstallButton variant="floating" />
     </div>
   );
 }

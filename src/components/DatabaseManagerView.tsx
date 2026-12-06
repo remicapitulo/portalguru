@@ -2748,7 +2748,7 @@ function deleteUsulanFromSheet(rowIndex) {
                   <div className="bg-slate-800 mt-2 p-2 rounded-xl flex items-center justify-between text-xs gap-2 border border-slate-700">
                     <div className="flex items-center gap-1.5 text-slate-300 truncate text-[11px] bg-slate-900/80 px-2.5 py-1 rounded-lg flex-1">
                       <span className="text-emerald-400 text-xs">🔒</span>
-                      <span className="truncate">portal.smpitpondokduta.sch.id</span>
+                      <span className="truncate">guru.smpitpondokduta.sch.id</span>
                     </div>
                     <div className="relative">
                       <span className="font-mono text-base text-slate-200 px-1 font-bold">⋮</span>
@@ -2773,9 +2773,11 @@ function deleteUsulanFromSheet(rowIndex) {
                     {/* Pop-up dialog instalasi Chrome Android yang muncul di layar */}
                     <div className="bg-white p-3.5 rounded-2xl shadow-lg border-2 border-indigo-500/80 animate-in slide-in-from-bottom duration-300 space-y-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white font-black text-xs flex items-center justify-center shrink-0">
-                          PD
-                        </div>
+                        <img
+                          src="/pwa-192x192.png"
+                          alt="Ikon Portal Guru"
+                          className="w-8 h-8 rounded-xl object-contain shrink-0 shadow-xs"
+                        />
                         <div className="min-w-0 flex-1">
                           <p className="font-extrabold text-[11px] text-slate-900 leading-tight">
                             Tambahkan ke Layar Utama?
@@ -2820,7 +2822,7 @@ function deleteUsulanFromSheet(rowIndex) {
                     </div>
                     {/* Chrome Tab */}
                     <div className="bg-slate-800 px-3 py-1 rounded-t-lg text-[10.5px] font-medium text-slate-200 border-t border-x border-slate-700 flex items-center gap-1.5 max-w-[220px] truncate">
-                      <span className="text-indigo-400 font-bold">🏫</span>
+                      <img src="/favicon-32x32.png" alt="Icon" className="w-3.5 h-3.5 rounded-xs shrink-0" />
                       <span className="truncate">Portal Guru - SMPIT Pondok Duta</span>
                     </div>
                     <span className="text-[10px] text-slate-500 font-mono">Chrome Windows/Mac</span>
@@ -2830,7 +2832,7 @@ function deleteUsulanFromSheet(rowIndex) {
                   <div className="bg-slate-800 mt-2 p-2 rounded-xl flex items-center justify-between text-xs gap-2 border border-slate-700">
                     <div className="flex items-center gap-2 text-slate-300 truncate text-[11px] bg-slate-900/90 px-3 py-1.5 rounded-lg flex-1">
                       <span className="text-emerald-400">🔒</span>
-                      <span className="truncate">https://portal-guru.smpitpondokduta.sch.id</span>
+                      <span className="truncate">https://guru.smpitpondokduta.sch.id</span>
                     </div>
 
                     {/* Omnibox Install App Button Highlight */}
@@ -2947,7 +2949,7 @@ function deleteUsulanFromSheet(rowIndex) {
                       <input
                         type="text"
                         readOnly
-                        value={typeof window !== 'undefined' ? window.location.origin : 'https://smpitpondokduta.sch.id'}
+                        value={typeof window !== 'undefined' ? window.location.origin : 'https://guru.smpitpondokduta.sch.id'}
                         className="flex-1 px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 text-[11px] font-mono text-slate-600 outline-none truncate"
                       />
                       <button
