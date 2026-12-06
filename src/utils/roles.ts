@@ -1,0 +1,130 @@
+import { User, SchoolConfig } from '../types';
+
+export function normalizeCleanId(val?: string | null): string {
+  return String(val || '').replace(/^['"`\s]+/, '').trim().toLowerCase();
+}
+
+export function isViceHeadmasterIdentity(user?: Partial<User> | null, config?: Partial<SchoolConfig> | null): boolean {
+  if (!user) return false;
+  const nama = String(user.nama || '').toLowerCase();
+  const cleanNip = normalizeCleanId(user.nip);
+  const roleLower = String(user.role || '').trim().toLowerCase();
+  const cleanViceNip = normalizeCleanId(config?.vice_headmaster_nip || '03.18.10.49');
+
+  // Guard khusus agar akun Wakasek / Nilam tidak pernah tertukar sebagai Kepala Sekolah/Admin
+  if (
+    nama.includes('nilam') ||
+    cleanNip === '03.18.10.49' ||
+    cleanNip === '02.20.09.112' ||
+    (cleanViceNip && cleanNip === cleanViceNip)
+  ) {
+    return roleLower !== 'admin' && roleLower !== 'administrator';
+  }
+
+  return (
+    roleLower === 'wakasek' ||
+    roleLower.includes('wakasek') ||
+    roleLower.includes('wakil') ||
+    roleLower.includes('kurikulum')
+  );
+}
+
+export function isAdminOrKepsek(user?: Partial<User> | null, config?: Partial<SchoolConfig> | null): boolean {
+  if (!user) return false;
+
+  const roleLower = String(user.role || '').trim().toLowerCase();
+  const namaLower = String(user.nama || '').trim().toLowerCase();
+  const cleanNip = normalizeCleanId(user.nip);
+
+  // Admin / Administrator selalu mendapat akses penuh
+  if (
+    roleLower === 'admin' ||
+    roleLower === 'administrator' ||
+    roleLower.includes('admin')
+  ) {
+    return true;
+  }
+
+  // Pastikan Wakasek (misal Nilam) tidak terdeteksi sebagai Kepsek
+  if (isViceHeadmasterIdentity(user, config)) {
+    return false;
+  }
+
+  // Role Kepala Sekolah / Kepsek / Headmaster bertindak setara Admin
+  if (
+    roleLower === 'kepsek' ||
+    roleLower === 'kepala sekolah' ||
+    roleLower === 'kepala_sekolah' ||
+    roleLower === 'headmaster' ||
+    roleLower.includes('kepala') ||
+    roleLower.includes('kepsek')
+  ) {
+    return true;
+  }
+
+  // Fallback berdasarkan NIP Kepala Sekolah atau nama Abu Haripin (selama role bukan 'guru')
+  const cleanHeadmasterNip = normalizeCleanId(config?.headmaster_nip || '03.13.01.13');
+  if (roleLower !== 'guru') {
+    if (cleanHeadmasterNip && cleanNip === cleanHeadmasterNip) return true;
+    if (cleanNip === '03.13.01.13' || namaLower.includes('abu haripin')) return true;
+  }
+
+  return false;
+}
+
+export function isHeadmasterUser(user?: Partial<User> | null, config?: Partial<SchoolConfig> | null): boolean {
+  if (!user) return false;
+  if (isViceHeadmasterIdentity(user, config)) return false;
+
+  const roleLower = String(user.role || '').trim().toLowerCase();
+  const namaLower = String(user.nama || '').trim().toLowerCase();
+  const cleanNip = normalizeCleanId(user.nip);
+  const cleanHeadmasterNip = normalizeCleanId(config?.headmaster_nip || '03.13.01.13');
+
+  if (
+    roleLower === 'kepsek' ||
+    roleLower === 'kepala sekolah' ||
+    roleLower === 'kepala_sekolah' ||
+    roleLower === 'headmaster' ||
+    roleLower.includes('kepala') ||
+    roleLower.includes('kepsek')
+  ) {
+    return true;
+  }
+
+  if (cleanHeadmasterNip && cleanNip === cleanHeadmasterNip) return true;
+  if (cleanNip === '03.13.01.13' || namaLower.includes('abu haripin')) return true;
+
+  return false;
+}
+
+export function isWakasekRole(user?: Partial<User> | null, config?: Partial<SchoolConfig> | null): boolean {
+  if (!user) return false;
+  if (isAdminOrKepsek(user, config)) return false;
+
+  const roleLower = String(user.role || '').trim().toLowerCase();
+  if (roleLower === 'guru') return false;
+
+  return isViceHeadmasterIdentity(user, config);
+}
+
+export function isTendikOrOBRole(user?: Partial<User> | null): boolean {
+  if (!user) return false;
+  const roleLower = String(user.role || '').trim().toLowerCase();
+  return roleLower === 'tendik' || roleLower === 'ob';
+}
+
+export function isSafeHttpOrBlobUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:image/') || trimmed.startsWith('data:application/pdf')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}

@@ -2,6 +2,7 @@ import { User, SemesterType, SchoolConfig, KetidakhadiranItem } from '../types';
 import { initialUsers, initialConfig } from './initialData';
 import { dbService } from './storage';
 import { eflyerService } from './eflayerService';
+import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
 
 export const PENILAIAN_SPREADSHEET_ID = '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU';
 export const DEFAULT_PENILAIAN_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec';
@@ -111,6 +112,35 @@ export interface RaporDiktendikItem {
   kategori: 'A' | 'B+' | 'B' | 'C' | 'D';
   kategoriLabel: string;
   catatanYayasan: string;
+}
+
+export interface AiPkgExpertItem {
+  id: 'pedagogik' | 'hrd' | 'psikolog' | 'karakter' | 'edtech' | string;
+  nama: string;
+  bobot: number;
+  skor: number;
+  kontribusi: number;
+  analisis: string;
+  poinKunci?: string;
+}
+
+export interface AiPkgAnalysisRecord {
+  nip: string;
+  nama: string;
+  mapel: string;
+  tahun_ajaran: string;
+  semester: string;
+  extraNotes?: string;
+  skorAkhirTertimbang: number;
+  predikat: 'A' | 'B+' | 'B' | 'C';
+  predikatLabel: string;
+  ringkasanEksekutif: string;
+  pakar: AiPkgExpertItem[];
+  kekuatanUtama: string[];
+  areaPerbaikan: string[];
+  rekomendasiTindakLanjut: string[];
+  analyzedAt: string;
+  syncedToGas?: boolean;
 }
 
 export interface IndikatorItem {
@@ -404,7 +434,19 @@ function getKetidakhadiranSheet(ss) {
   return getOrCreateSheet(ss, "Ketidakhadiran", headers, "#BE123C");
 }
 
-// Inisialisasi keenam sheet
+// 7. Sheet Analisis AI PKG (5 Pakar)
+function getAiPkgSheet(ss) {
+  var headers = [
+    "Timestamp", "Tahun Ajaran", "Semester", "NIP Guru", "Nama Guru", "Mapel",
+    "Skor Akhir Tertimbang", "Predikat", "Skor Pedagogik (35%)", "Skor HRD (25%)",
+    "Skor Psikolog (20%)", "Skor Karakter (10%)", "Skor EdTech (10%)",
+    "Ringkasan Eksekutif", "Kekuatan Utama", "Area Perbaikan",
+    "Rekomendasi Tindak Lanjut", "Catatan Tambahan", "Payload JSON"
+  ];
+  return getOrCreateSheet(ss, "Analisis_AI_PKG", headers, "#4C1D95");
+}
+
+// Inisialisasi ketujuh sheet
 function initAllSheets(ss) {
   getPenilaianSheet(ss);
   getSupervisiSheet(ss);
@@ -412,9 +454,12 @@ function initAllSheets(ss) {
   getYayasanSheet(ss);
   getRaporSheet(ss);
   getKetidakhadiranSheet(ss);
+  getAiPkgSheet(ss);
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
   try {
     var ss = getSpreadsheet();
     var data = null;
@@ -942,6 +987,79 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // =========================================================================
+    // ACTION 8: SIMPAN RIWAYAT ANALISIS AI PKG (5 PAKAR)
+    // =========================================================================
+    if (action === "saveAiPkg") {
+      var sheetAi = getAiPkgSheet(ss);
+      var tAjaranAi = data.tahun_ajaran || "2026/2027";
+      var semAi = data.semester || "Semester 1";
+      var aiItems = Array.isArray(data.items) ? data.items : (data.nip ? [data] : []);
+      var existingAiRows = sheetAi.getDataRange().getValues();
+      var savedAiCount = 0;
+
+      for (var aiIdx = 0; aiIdx < aiItems.length; aiIdx++) {
+        var itAi = aiItems[aiIdx];
+        var nipAi = String(itAi.nip || "");
+        if (!nipAi) continue;
+        var pakarArr = Array.isArray(itAi.pakar) ? itAi.pakar : [];
+        var getPakarScore = function(id) {
+          for (var p = 0; p < pakarArr.length; p++) {
+            if (pakarArr[p].id === id) return Number(pakarArr[p].skor || 0);
+          }
+          return 0;
+        };
+
+        var rowAi = [
+          timestamp,
+          String(itAi.tahun_ajaran || tAjaranAi),
+          String(itAi.semester || semAi),
+          nipAi,
+          String(itAi.nama || ""),
+          String(itAi.mapel || "Guru"),
+          Number(itAi.skorAkhirTertimbang || 0),
+          String(itAi.predikat || "C"),
+          getPakarScore("pedagogik"),
+          getPakarScore("hrd"),
+          getPakarScore("psikolog"),
+          getPakarScore("karakter"),
+          getPakarScore("edtech"),
+          String(itAi.ringkasanEksekutif || ""),
+          Array.isArray(itAi.kekuatanUtama) ? itAi.kekuatanUtama.join(" | ") : "",
+          Array.isArray(itAi.areaPerbaikan) ? itAi.areaPerbaikan.join(" | ") : "",
+          Array.isArray(itAi.rekomendasiTindakLanjut) ? itAi.rekomendasiTindakLanjut.join(" | ") : "",
+          String(itAi.extraNotes || ""),
+          JSON.stringify(itAi)
+        ];
+
+        var foundAiRow = -1;
+        for (var exIdx = 1; exIdx < existingAiRows.length; exIdx++) {
+          if (
+            String(existingAiRows[exIdx][1]) === String(itAi.tahun_ajaran || tAjaranAi) &&
+            String(existingAiRows[exIdx][2]) === String(itAi.semester || semAi) &&
+            String(existingAiRows[exIdx][3]) === nipAi
+          ) {
+            foundAiRow = exIdx + 1;
+            break;
+          }
+        }
+
+        if (foundAiRow > 0) {
+          sheetAi.getRange(foundAiRow, 1, 1, rowAi.length).setValues([rowAi]);
+        } else {
+          sheetAi.appendRow(rowAi);
+          existingAiRows.push(rowAi);
+        }
+        savedAiCount++;
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        message: "Berhasil menyimpan " + savedAiCount + " riwayat Analisis AI PKG ke Google Sheets!",
+        count: savedAiCount
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
       error: "Aksi tidak dikenali: " + action
@@ -952,6 +1070,8 @@ function doPost(e) {
       success: false,
       error: err.toString()
     })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -966,6 +1086,39 @@ function doGet(e) {
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
         message: "Seluruh 5 sheet database Penilaian Kinerja Diktendik berhasil diinisialisasi!"
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // Fast path: baca HANYA sheet Ketidakhadiran tanpa membuka 5 sheet lainnya
+    if (paramAction === "getKetidakhadiran") {
+      var sheetKetFast = getKetidakhadiranSheet(ss);
+      var rowsKFast = sheetKetFast.getDataRange().getValues();
+      var dataKetFast = [];
+      for (var kf = 1; kf < rowsKFast.length; kf++) {
+        var rKF = rowsKFast[kf];
+        if (!rKF[0] && !rKF[1]) continue;
+        dataKetFast.push({
+          id: String(rKF[0] || ("KTH-" + kf)),
+          rowIndex: kf + 1,
+          nip: String(rKF[1] || ""),
+          nama: String(rKF[2] || ""),
+          mapel: String(rKF[3] || ""),
+          tanggal_awal: rKF[4] instanceof Date ? Utilities.formatDate(rKF[4], Session.getScriptTimeZone(), "yyyy-MM-dd") : String(rKF[4] || ""),
+          tanggal_akhir: rKF[5] instanceof Date ? Utilities.formatDate(rKF[5], Session.getScriptTimeZone(), "yyyy-MM-dd") : String(rKF[5] || ""),
+          jenis: String(rKF[6] || "Izin"),
+          keterangan: String(rKF[7] || ""),
+          inval_guru: String(rKF[8] || ""),
+          kelas_terdampak: String(rKF[9] || ""),
+          surat_bukti_url: String(rKF[10] || ""),
+          status: String(rKF[11] || "Disetujui"),
+          catatan_admin: String(rKF[12] || ""),
+          created_at: String(rKF[13] || ""),
+          ada_surat: String(rKF[14] || (rKF[10] ? "Ada Surat" : "Tidak Ada"))
+        });
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        data: dataKetFast
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1134,6 +1287,43 @@ function doGet(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 7. Data Riwayat Analisis AI PKG
+    var sheetAiPkg = getAiPkgSheet(ss);
+    var rowsAi = sheetAiPkg.getDataRange().getValues();
+    var dataAiPkg = [];
+    for (var aiR = 1; aiR < rowsAi.length; aiR++) {
+      var rAi = rowsAi[aiR];
+      if (!rAi[3]) continue;
+      if (rAi[18]) {
+        try {
+          var parsedPayload = JSON.parse(String(rAi[18]));
+          if (parsedPayload && parsedPayload.nip) {
+            parsedPayload.syncedToGas = true;
+            dataAiPkg.push(parsedPayload);
+            continue;
+          }
+        } catch (eParseAi) {}
+      }
+      dataAiPkg.push({
+        nip: String(rAi[3] || ""),
+        nama: String(rAi[4] || ""),
+        mapel: String(rAi[5] || ""),
+        tahun_ajaran: String(rAi[1] || "2026/2027"),
+        semester: String(rAi[2] || "Semester 1"),
+        skorAkhirTertimbang: Number(rAi[6]) || 0,
+        predikat: String(rAi[7] || "C"),
+        predikatLabel: String(rAi[7] || "C"),
+        ringkasanEksekutif: String(rAi[13] || ""),
+        kekuatanUtama: String(rAi[14] || "").split(" | ").filter(Boolean),
+        areaPerbaikan: String(rAi[15] || "").split(" | ").filter(Boolean),
+        rekomendasiTindakLanjut: String(rAi[16] || "").split(" | ").filter(Boolean),
+        extraNotes: String(rAi[17] || ""),
+        pakar: [],
+        analyzedAt: String(rAi[0] || ""),
+        syncedToGas: true
+      });
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       success: true,
       message: "Data Penilaian Kinerja Diktendik berhasil dimuat",
@@ -1143,7 +1333,8 @@ function doGet(e) {
       absensi: dataAbsensi,
       yayasan: dataYayasan,
       rapor: dataRapor,
-      ketidakhadiran: dataKetidakhadiran
+      ketidakhadiran: dataKetidakhadiran,
+      ai_pkg: dataAiPkg
     })).setMimeType(ContentService.MimeType.JSON);
 
   } catch (err) {
@@ -1159,12 +1350,24 @@ const STORAGE_KEY = 'portal_guru_penilaian_antar_rekan_v2_clean';
 const SUPERVISI_STORAGE_KEY = 'portal_guru_supervisi_records_clean';
 const ABSENSI_STORAGE_KEY = 'portal_guru_absensi_records_clean';
 const YAYASAN_STORAGE_KEY = 'portal_guru_yayasan_records_clean';
+const AI_PKG_STORAGE_KEY = 'portal_guru_ai_pkg_records_v1';
 
 class PenilaianService {
   private items: PenilaianItem[] = [];
   private supervisiItems: SupervisiRecord[] = [];
   private absensiItems: AbsensiRecord[] = [];
   private yayasanItems: YayasanRecord[] = [];
+  private aiPkgItems: AiPkgAnalysisRecord[] = [];
+  private lastSyncedAt = 0;
+  private lastSyncedUrl = '';
+  private lastSyncedCount = 0;
+  private inFlightSyncPromise: Promise<{ success: boolean; count: number; error?: string; fromCache?: boolean }> | null = null;
+  private inFlightSyncUrl = '';
+  private lastKetidakhadiranAt = 0;
+  private lastKetidakhadiranUrl = '';
+  private lastKetidakhadiranData: KetidakhadiranItem[] | null = null;
+  private inFlightKetidakhadiranPromise: Promise<{ success: boolean; data: KetidakhadiranItem[]; message?: string }> | null = null;
+  private inFlightKetidakhadiranUrl = '';
 
   constructor() {
     try {
@@ -1175,6 +1378,7 @@ class PenilaianService {
     this.supervisiItems = this.loadSupervisiFromStorage();
     this.absensiItems = this.loadAbsensiFromStorage();
     this.yayasanItems = this.loadYayasanFromStorage();
+    this.aiPkgItems = this.loadAiPkgFromStorage();
   }
 
   // Reliable check if a user is Headmaster (Kepala Sekolah)
@@ -1343,6 +1547,7 @@ class PenilaianService {
     if (targetGasUrl && targetGasUrl.startsWith('http')) {
       try {
         await this.postToGAS(savedRecord, targetGasUrl);
+        this.invalidateAllReadCaches(targetGasUrl);
       } catch (e) {
         console.warn('Sync to GAS background failed:', e);
       }
@@ -1405,73 +1610,133 @@ class PenilaianService {
     }
   }
 
-  // Sync data from Google Apps Script to local state
-  public async syncFromGAS(gasUrl?: string): Promise<{ success: boolean; count: number; error?: string }> {
+  public isSyncFresh(gasUrl?: string, ttlMs = 120000): boolean {
+    const targetUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+    return (
+      this.lastSyncedAt > 0 &&
+      this.lastSyncedUrl === targetUrl &&
+      Date.now() - this.lastSyncedAt < ttlMs
+    );
+  }
+
+  public invalidateSyncCache(): void {
+    this.lastSyncedAt = 0;
+    this.lastKetidakhadiranAt = 0;
+  }
+
+  private invalidateAllReadCaches(targetUrl?: string): void {
+    this.invalidateSyncCache();
+    invalidateServerGasCache(targetUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL);
+  }
+
+  // Sync data from Google Apps Script to local state (with TTL cache & in-flight deduplication)
+  public async syncFromGAS(
+    gasUrl?: string,
+    options?: { force?: boolean; ttlMs?: number }
+  ): Promise<{ success: boolean; count: number; error?: string; fromCache?: boolean }> {
     const targetUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
     if (!targetUrl || !targetUrl.startsWith('http')) {
       return { success: false, count: 0, error: 'URL Google Apps Script belum diisi.' };
     }
 
-    try {
-      const fetchUrl = `${targetUrl}?action=getPenilaian&t=${Date.now()}`;
-      const res = await fetch(fetchUrl);
-      const json = await res.json();
-
-      if (json && json.success && Array.isArray(json.data)) {
-        // Pure data from Google Spreadsheet! Filter out any legacy dummy records
-        const remoteItems: PenilaianItem[] = json.data
-          .filter((item: any) => {
-            if (!item || !item.target_nip) return false;
-            if (item.id && (item.id.startsWith('PAR-0') || item.id.startsWith('PAR-KS-'))) return false;
-            return item.target_nip !== 'admin';
-          })
-          .map((item: any, idx: number) => {
-            let tgl = String(item.tanggal || '');
-            if (!tgl || tgl.length < 8) {
-              tgl = new Date().toISOString().split('T')[0];
-            }
-            return {
-              ...item,
-              id: item.id || `GAS-${idx + 1}`,
-              tanggal: tgl,
-            };
-          });
-
-        // Strictly set items directly from the Google Spreadsheet (no dummy data)
-        this.items = remoteItems;
-        this.saveToStorage(this.items);
-
-        // Sync Supervisi from Spreadsheet if available
-        if (Array.isArray(json.supervisi)) {
-          this.supervisiItems = json.supervisi;
-          this.saveSupervisiToStorage(this.supervisiItems);
-        }
-
-        // Sync Absensi from Spreadsheet if available
-        if (Array.isArray(json.absensi)) {
-          this.absensiItems = json.absensi;
-          this.saveAbsensiToStorage(this.absensiItems);
-        }
-
-        // Sync Kegiatan Yayasan from Spreadsheet if available
-        if (Array.isArray(json.yayasan)) {
-          this.yayasanItems = json.yayasan;
-          this.saveYayasanToStorage(this.yayasanItems);
-        }
-
-        // Sync Ketidakhadiran from Penilaian Spreadsheet if available
-        if (Array.isArray(json.ketidakhadiran)) {
-          dbService.replaceKetidakhadiran(json.ketidakhadiran);
-        }
-
-        const totalSynced = remoteItems.length + (json.supervisi?.length || 0) + (json.absensi?.length || 0) + (json.yayasan?.length || 0) + (json.ketidakhadiran?.length || 0);
-        return { success: true, count: totalSynced };
-      } else {
-        return { success: false, count: 0, error: json?.error || 'Format respon script tidak sesuai.' };
-      }
-    } catch (err: any) {
-      return { success: false, count: 0, error: err.message || 'Gagal menghubungi Google Apps Script.' };
+    const ttlMs = options?.ttlMs ?? 120000;
+    if (!options?.force && this.isSyncFresh(targetUrl, ttlMs)) {
+      return { success: true, count: this.lastSyncedCount, fromCache: true };
     }
+
+    if (!options?.force && this.inFlightSyncPromise && this.inFlightSyncUrl === targetUrl) {
+      return this.inFlightSyncPromise;
+    }
+
+    let syncTask: Promise<{ success: boolean; count: number; error?: string; fromCache?: boolean }> | null = null;
+    syncTask = (async (): Promise<{ success: boolean; count: number; error?: string; fromCache?: boolean }> => {
+      try {
+        const fetchUrl = `${targetUrl}?action=getPenilaian&t=${Date.now()}`;
+        const res = await cachedGasGet(fetchUrl, { force: options?.force });
+        const json = await res.json();
+
+        if (json && json.success && Array.isArray(json.data)) {
+          // Pure data from Google Spreadsheet! Filter out any legacy dummy records
+          const remoteItems: PenilaianItem[] = json.data
+            .filter((item: any) => {
+              if (!item || !item.target_nip) return false;
+              if (item.id && (item.id.startsWith('PAR-0') || item.id.startsWith('PAR-KS-'))) return false;
+              return item.target_nip !== 'admin';
+            })
+            .map((item: any, idx: number) => {
+              let tgl = String(item.tanggal || '');
+              if (!tgl || tgl.length < 8) {
+                tgl = new Date().toISOString().split('T')[0];
+              }
+              return {
+                ...item,
+                id: item.id || `GAS-${idx + 1}`,
+                tanggal: tgl,
+              };
+            });
+
+          // Strictly set items directly from the Google Spreadsheet (no dummy data)
+          this.items = remoteItems;
+          this.saveToStorage(this.items);
+
+          // Sync Supervisi from Spreadsheet if available
+          if (Array.isArray(json.supervisi)) {
+            this.supervisiItems = json.supervisi;
+            this.saveSupervisiToStorage(this.supervisiItems);
+          }
+
+          // Sync Absensi from Spreadsheet if available
+          if (Array.isArray(json.absensi)) {
+            this.absensiItems = json.absensi;
+            this.saveAbsensiToStorage(this.absensiItems);
+          }
+
+          // Sync Kegiatan Yayasan from Spreadsheet if available
+          if (Array.isArray(json.yayasan)) {
+            this.yayasanItems = json.yayasan;
+            this.saveYayasanToStorage(this.yayasanItems);
+          }
+
+          // Sync Ketidakhadiran from Penilaian Spreadsheet if available
+          if (Array.isArray(json.ketidakhadiran)) {
+            dbService.replaceKetidakhadiran(json.ketidakhadiran);
+          }
+
+          // Sync Riwayat Analisis AI PKG from Spreadsheet if available
+          if (Array.isArray(json.ai_pkg)) {
+            this.aiPkgItems = json.ai_pkg;
+            this.saveAiPkgToStorage(this.aiPkgItems);
+          }
+
+          const totalSynced =
+            remoteItems.length +
+            (json.supervisi?.length || 0) +
+            (json.absensi?.length || 0) +
+            (json.yayasan?.length || 0) +
+            (json.ketidakhadiran?.length || 0) +
+            (json.ai_pkg?.length || 0);
+
+          this.lastSyncedAt = Date.now();
+          this.lastSyncedUrl = targetUrl;
+          this.lastSyncedCount = totalSynced;
+
+          return { success: true, count: totalSynced };
+        } else {
+          return { success: false, count: 0, error: json?.error || 'Format respon script tidak sesuai.' };
+        }
+      } catch (err: any) {
+        return { success: false, count: 0, error: err.message || 'Gagal menghubungi Google Apps Script.' };
+      } finally {
+        if (this.inFlightSyncPromise === syncTask) {
+          this.inFlightSyncPromise = null;
+          this.inFlightSyncUrl = '';
+        }
+      }
+    })();
+
+    this.inFlightSyncPromise = syncTask;
+    this.inFlightSyncUrl = targetUrl;
+    return syncTask;
   }
 
   // Delete an assessment
@@ -1687,6 +1952,7 @@ class PenilaianService {
 
     const targetGasUrl = appsScriptUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
     if (targetGasUrl && targetGasUrl.startsWith('http')) {
+      this.invalidateAllReadCaches(targetGasUrl);
       try {
         fetch(targetGasUrl, {
           method: 'POST',
@@ -1739,6 +2005,7 @@ class PenilaianService {
 
     const targetGasUrl = appsScriptUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
     if (targetGasUrl && targetGasUrl.startsWith('http')) {
+      this.invalidateAllReadCaches(targetGasUrl);
       try {
         fetch(targetGasUrl, {
           method: 'POST',
@@ -1791,6 +2058,7 @@ class PenilaianService {
 
     const targetGasUrl = appsScriptUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
     if (targetGasUrl && targetGasUrl.startsWith('http')) {
+      this.invalidateAllReadCaches(targetGasUrl);
       try {
         fetch(targetGasUrl, {
           method: 'POST',
@@ -2001,6 +2269,8 @@ class PenilaianService {
         mode: 'no-cors',
       });
 
+      this.invalidateAllReadCaches(targetGasUrl);
+
       return {
         success: true,
         message: `✓ Berhasil merealisasikan ${raporList.length} Rapor Diktendik ke spreadsheet!`,
@@ -2038,28 +2308,64 @@ class PenilaianService {
   // =========================================================================
   // 5. MANAJEMEN KETIDAKHADIRAN GURU & TENDIK (DATABASE PENILAIAN KINERJA)
   // =========================================================================
-  public async fetchKetidakhadiran(gasUrl?: string): Promise<{ success: boolean; data: KetidakhadiranItem[]; message?: string }> {
+  public async fetchKetidakhadiran(
+    gasUrl?: string,
+    options?: { force?: boolean; ttlMs?: number }
+  ): Promise<{ success: boolean; data: KetidakhadiranItem[]; message?: string }> {
     const targetUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
     if (!targetUrl || !targetUrl.startsWith('http')) {
       return { success: false, data: dbService.getKetidakhadiranList(), message: 'URL Google Apps Script belum dikonfigurasi.' };
     }
 
-    try {
-      const fetchUrl = `${targetUrl}?action=getKetidakhadiran&t=${Date.now()}`;
-      const res = await fetch(fetchUrl);
-      const json = await res.json();
-      if (json && json.success && Array.isArray(json.data)) {
-        dbService.replaceKetidakhadiran(json.data);
-        return {
-          success: true,
-          data: json.data,
-          message: `✓ Berhasil memuat ${json.data.length} catatan ketidakhadiran dari Database Penilaian!`
-        };
-      }
-      return { success: false, data: dbService.getKetidakhadiranList(), message: json?.error || 'Format respon tidak sesuai.' };
-    } catch (err: any) {
-      return { success: false, data: dbService.getKetidakhadiranList(), message: err.message || 'Gagal menghubungi Google Apps Script Penilaian.' };
+    const ttlMs = options?.ttlMs ?? 45_000;
+    if (
+      !options?.force &&
+      this.lastKetidakhadiranData &&
+      this.lastKetidakhadiranUrl === targetUrl &&
+      Date.now() - this.lastKetidakhadiranAt < ttlMs
+    ) {
+      return {
+        success: true,
+        data: this.lastKetidakhadiranData,
+        message: `✓ Data ketidakhadiran dimuat (${this.lastKetidakhadiranData.length} catatan).`
+      };
     }
+
+    if (!options?.force && this.inFlightKetidakhadiranPromise && this.inFlightKetidakhadiranUrl === targetUrl) {
+      return this.inFlightKetidakhadiranPromise;
+    }
+
+    let task: Promise<{ success: boolean; data: KetidakhadiranItem[]; message?: string }> | null = null;
+    task = (async (): Promise<{ success: boolean; data: KetidakhadiranItem[]; message?: string }> => {
+      try {
+        const fetchUrl = `${targetUrl}?action=getKetidakhadiran&t=${Date.now()}`;
+        const res = await cachedGasGet(fetchUrl, { force: options?.force });
+        const json = await res.json();
+        if (json && json.success && Array.isArray(json.data)) {
+          dbService.replaceKetidakhadiran(json.data);
+          this.lastKetidakhadiranData = json.data;
+          this.lastKetidakhadiranUrl = targetUrl;
+          this.lastKetidakhadiranAt = Date.now();
+          return {
+            success: true,
+            data: json.data,
+            message: `✓ Berhasil memuat ${json.data.length} catatan ketidakhadiran dari Database Penilaian!`
+          };
+        }
+        return { success: false, data: dbService.getKetidakhadiranList(), message: json?.error || 'Format respon tidak sesuai.' };
+      } catch (err: any) {
+        return { success: false, data: dbService.getKetidakhadiranList(), message: err.message || 'Gagal menghubungi Google Apps Script Penilaian.' };
+      } finally {
+        if (this.inFlightKetidakhadiranPromise === task) {
+          this.inFlightKetidakhadiranPromise = null;
+          this.inFlightKetidakhadiranUrl = '';
+        }
+      }
+    })();
+
+    this.inFlightKetidakhadiranPromise = task;
+    this.inFlightKetidakhadiranUrl = targetUrl;
+    return task;
   }
 
   public async addKetidakhadiranToSpreadsheet(
@@ -2096,6 +2402,7 @@ class PenilaianService {
         }),
         mode: 'no-cors'
       });
+      this.invalidateAllReadCaches(targetUrl);
       return { success: true, message: 'Catatan ketidakhadiran berhasil disimpan ke spreadsheet penilaian!' };
     } catch (err: any) {
       console.warn('Gagal menyimpan ketidakhadiran ke GAS:', err);
@@ -2122,6 +2429,7 @@ class PenilaianService {
         }),
         mode: 'no-cors'
       });
+      this.invalidateAllReadCaches(targetUrl);
       return { success: true, message: 'Status ketidakhadiran berhasil diperbarui di spreadsheet penilaian!' };
     } catch (err: any) {
       console.warn('Gagal update ketidakhadiran ke GAS:', err);
@@ -2150,6 +2458,7 @@ class PenilaianService {
         }),
         mode: 'no-cors'
       });
+      this.invalidateAllReadCaches(targetUrl);
       return { success: true, message: 'Catatan ketidakhadiran berhasil dihapus dari spreadsheet penilaian!' };
     } catch (err: any) {
       console.warn('Gagal hapus ketidakhadiran dari GAS:', err);
@@ -2193,16 +2502,122 @@ class PenilaianService {
     }
   }
 
+  // =========================================================================
+  // 6. ANALISIS AI PKG (5 PAKAR) - PENYIMPANAN LOKAL & GOOGLE SHEETS
+  // =========================================================================
+  private loadAiPkgFromStorage(): AiPkgAnalysisRecord[] {
+    try {
+      const saved = localStorage.getItem(AI_PKG_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  private saveAiPkgToStorage(list: AiPkgAnalysisRecord[]): void {
+    try {
+      localStorage.setItem(AI_PKG_STORAGE_KEY, JSON.stringify(list));
+    } catch (e) {}
+  }
+
+  public getAiPkgAnalysis(nip: string, tahun_ajaran?: string, semester?: string): AiPkgAnalysisRecord | undefined {
+    return this.aiPkgItems.find(
+      (a) =>
+        a.nip === nip &&
+        (!tahun_ajaran || a.tahun_ajaran === tahun_ajaran) &&
+        (!semester || a.semester === semester)
+    );
+  }
+
+  public getAllAiPkgAnalyses(tahun_ajaran?: string, semester?: string): AiPkgAnalysisRecord[] {
+    return this.aiPkgItems.filter(
+      (a) =>
+        (!tahun_ajaran || a.tahun_ajaran === tahun_ajaran) &&
+        (!semester || a.semester === semester)
+    );
+  }
+
+  public saveAiPkgAnalysisLocal(record: AiPkgAnalysisRecord): AiPkgAnalysisRecord {
+    const idx = this.aiPkgItems.findIndex(
+      (a) =>
+        a.nip === record.nip &&
+        a.tahun_ajaran === record.tahun_ajaran &&
+        a.semester === record.semester
+    );
+    if (idx >= 0) {
+      this.aiPkgItems[idx] = record;
+    } else {
+      this.aiPkgItems.push(record);
+    }
+    this.saveAiPkgToStorage(this.aiPkgItems);
+    return record;
+  }
+
+  public async saveAiPkgToGAS(
+    records: AiPkgAnalysisRecord | AiPkgAnalysisRecord[],
+    tahunAjaran: string,
+    semester: string,
+    gasUrl?: string
+  ): Promise<{ success: boolean; message: string; count?: number }> {
+    const targetGasUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+    if (!targetGasUrl || !targetGasUrl.startsWith('http')) {
+      return { success: false, message: 'URL Google Apps Script belum dikonfigurasi.' };
+    }
+
+    const list = Array.isArray(records) ? records : [records];
+    if (list.length === 0) {
+      return { success: false, message: 'Belum ada hasil Analisis PKG untuk dikirim.' };
+    }
+
+    try {
+      const payload = {
+        action: 'saveAiPkg',
+        tahun_ajaran: tahunAjaran,
+        semester,
+        items: list,
+      };
+
+      await fetch(targetGasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+        mode: 'no-cors',
+      });
+
+      this.invalidateAllReadCaches(targetGasUrl);
+
+      list.forEach((rec) => {
+        this.saveAiPkgAnalysisLocal({ ...rec, syncedToGas: true });
+      });
+
+      return {
+        success: true,
+        message: `✓ Berhasil mengirim ${list.length} riwayat Analisis PKG ke Sheet "Analisis_AI_PKG" di Google Spreadsheet!`,
+        count: list.length,
+      };
+    } catch (err: any) {
+      console.warn('Gagal mengirim Analisis PKG ke GAS:', err);
+      return {
+        success: false,
+        message: err.message || 'Gagal mengirim riwayat Analisis PKG ke Google Apps Script.',
+      };
+    }
+  }
+
   // Reset all records to empty array (0 items)
   public resetToDefault(): void {
     this.items = [];
     this.supervisiItems = [];
     this.absensiItems = [];
     this.yayasanItems = [];
+    this.aiPkgItems = [];
     this.saveToStorage([]);
     this.saveSupervisiToStorage([]);
     this.saveAbsensiToStorage([]);
     this.saveYayasanToStorage([]);
+    this.saveAiPkgToStorage([]);
   }
 
   // Clear all cached penilaian items
@@ -2211,10 +2626,12 @@ class PenilaianService {
     this.supervisiItems = [];
     this.absensiItems = [];
     this.yayasanItems = [];
+    this.aiPkgItems = [];
     this.saveToStorage([]);
     this.saveSupervisiToStorage([]);
     this.saveAbsensiToStorage([]);
     this.saveYayasanToStorage([]);
+    this.saveAiPkgToStorage([]);
   }
 }
 

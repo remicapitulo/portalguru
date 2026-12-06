@@ -15,11 +15,15 @@ import {
   Award,
   CheckCircle2,
   AlertCircle,
-  CalendarX
+  CalendarX,
+  GraduationCap,
+  Vote,
+  ExternalLink
 } from 'lucide-react';
 import { User, AcademicEvent, SchoolConfig, AppDatabase } from '../types';
 import { NavItem } from './Sidebar';
 import { dbService } from '../db/storage';
+import { isAdminOrKepsek, isTendikOrOBRole } from '../utils/roles';
 
 interface BerandaViewProps {
   currentUser: User | null;
@@ -39,8 +43,7 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
 }) => {
   const [eventFilterMode, setEventFilterMode] = useState<'h30' | 'all'>('h30');
 
-  const normalizedRole = (currentUser?.role || '').toLowerCase().trim();
-  const isTendikOrOB = normalizedRole === 'tendik' || normalizedRole === 'ob';
+  const isTendikOrOB = isTendikOrOBRole(currentUser);
 
   // Filter out administrator and obtain real teachers
   const teachers = useMemo(() => {
@@ -128,12 +131,7 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
     groupedEvents[monthKey].push(evt);
   });
 
-  const isAdmin = Boolean(
-    currentUser?.role &&
-    (currentUser.role.toLowerCase() === 'admin' ||
-     currentUser.role.toLowerCase() === 'administrator' ||
-     currentUser.role.toLowerCase().includes('admin'))
-  );
+  const isAdmin = isAdminOrKepsek(currentUser, config);
 
   return (
     <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto pb-12">
@@ -145,7 +143,7 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
 
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6 lg:gap-8">
           {/* Main Greeting & Identity Details */}
-          <div className="max-w-2xl space-y-3.5 sm:space-y-4 min-w-0 flex-1">
+          <div className="space-y-3.5 sm:space-y-4 min-w-0 flex-1">
             {/* Header badges: Portal Tag & Academic Year */}
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/20 text-sky-200 border border-blue-400/30 text-[11px] sm:text-xs font-semibold">
@@ -195,11 +193,11 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
             </p>
 
             {/* Action Buttons */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1">
+            <div className="flex flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5 pt-1">
               {isTendikOrOB ? (
                 <button
                   onClick={() => onNavigate('penilaian')}
-                  className="px-5 py-2.5 rounded-xl bg-white text-purple-950 hover:bg-purple-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px]"
+                  className="px-4 py-2.5 rounded-xl bg-white text-purple-950 hover:bg-purple-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px] whitespace-nowrap"
                 >
                   <Award className="w-4 h-4 text-purple-700 shrink-0" />
                   <span>Lihat Penilaian Kinerja</span>
@@ -207,7 +205,7 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
               ) : (
                 <button
                   onClick={() => onNavigate('perangkat')}
-                  className="px-5 py-2.5 rounded-xl bg-white text-blue-950 hover:bg-sky-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px]"
+                  className="px-4 py-2.5 rounded-xl bg-white text-blue-950 hover:bg-sky-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px] whitespace-nowrap"
                 >
                   <FileCheck2 className="w-4 h-4 text-blue-700 shrink-0" />
                   <span>Kelola Perangkat Pembelajaran</span>
@@ -216,11 +214,35 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
 
               <button
                 onClick={() => onNavigate('kaldik')}
-                className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer whitespace-nowrap"
               >
                 <Calendar className="w-4 h-4 text-sky-300 shrink-0" />
                 <span>Kalender Pendidikan</span>
               </button>
+
+              <a
+                href="https://spmb.smpitpondokduta.sch.id/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Buka Portal SPMB SMPIT Pondok Duta"
+                className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-1.5 sm:gap-2 text-center active:scale-95 min-h-[44px] whitespace-nowrap"
+              >
+                <GraduationCap className="w-4 h-4 text-emerald-300 shrink-0" />
+                <span>SPMB</span>
+                <ExternalLink className="w-3.5 h-3.5 text-white/70 shrink-0" />
+              </a>
+
+              <a
+                href="https://vote.smpitpondokduta.sch.id/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Buka Portal E-Voting SMPIT Pondok Duta"
+                className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-1.5 sm:gap-2 text-center active:scale-95 min-h-[44px] whitespace-nowrap"
+              >
+                <Vote className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>Voting</span>
+                <ExternalLink className="w-3.5 h-3.5 text-white/70 shrink-0" />
+              </a>
             </div>
           </div>
 
@@ -383,7 +405,7 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
         <div
           onClick={() => onNavigate('ketidakhadiran')}
           className="col-span-2 lg:col-span-1 bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-rose-300 hover:shadow-md transition cursor-pointer flex items-center gap-2.5 sm:gap-4 group min-w-0"
-          title="Klik untuk membuka Daftar Ketidakhadiran Guru"
+          title="Klik untuk membuka menu Ketidakhadiran"
         >
           <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-rose-50 group-hover:bg-rose-100 text-rose-600 flex items-center justify-center font-bold transition shrink-0">
             <CalendarX className="w-5 h-5 sm:w-6 sm:h-6" />

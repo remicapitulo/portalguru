@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ShieldCheck, CheckCircle2, AlertCircle, Save, User, Lock, Award, BookOpenCheck, RefreshCw } from 'lucide-react';
 import { User as UserType, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService } from '../../db/penilaianService';
@@ -13,6 +13,7 @@ interface SupervisiTabProps {
   isAdmin: boolean;
   activeGasUrl: string;
   onDataUpdated: () => void;
+  refreshTrigger?: number;
 }
 
 export const SupervisiTab: React.FC<SupervisiTabProps> = ({
@@ -24,17 +25,21 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
   isAdmin,
   activeGasUrl,
   onDataUpdated,
+  refreshTrigger = 0,
 }) => {
   // Access control: Guru hanya bisa melihat dirinya sendiri.
-  // Input oleh admin / kepala sekolah / wakil kepala sekolah.
-  const isTeacher = currentUser?.role?.toLowerCase() === 'guru';
+  // Input oleh admin / kepala sekolah / wakil kepala sekolah (wakasek).
+  const roleLower = (currentUser?.role || '').toLowerCase().trim();
+  const isTeacher = roleLower === 'guru';
   const canEdit = !isTeacher && Boolean(
     isAdmin ||
+    roleLower === 'wakasek' ||
+    roleLower.includes('wakasek') ||
+    roleLower.includes('wakil') ||
+    roleLower.includes('kurikulum') ||
     (currentUser && (
       (config.vice_headmaster_nip && currentUser.nip === config.vice_headmaster_nip) ||
-      (config.vice_headmaster && currentUser.nama?.toLowerCase().includes(config.vice_headmaster.toLowerCase())) ||
-      currentUser.role?.toLowerCase().includes('wakil') ||
-      currentUser.role?.toLowerCase().includes('kurikulum')
+      (config.vice_headmaster && currentUser.nama?.toLowerCase().includes(config.vice_headmaster.toLowerCase()))
     ))
   );
 
@@ -67,6 +72,20 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
   const [catatan, setCatatan] = useState<string>(currentRecord?.catatan || '');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    const validNip = !canEdit && currentUser
+      ? currentUser.nip
+      : (evaluatedTeachers.some((t) => t.nip === selectedNip) ? selectedNip : (evaluatedTeachers[0]?.nip || ''));
+    if (validNip !== selectedNip) {
+      setSelectedNip(validNip);
+      return;
+    }
+    const rec = validNip ? penilaianService.getSupervisi(validNip, academicYear, semester) : undefined;
+    setKbm(rec?.kbm || 0);
+    setAdministrasi(autoAdministrasiScore);
+    setCatatan(rec?.catatan || '');
+  }, [selectedNip, academicYear, semester, refreshTrigger, canEdit, currentUser?.nip, autoAdministrasiScore]);
 
   const handleSelectTeacher = (nip: string) => {
     setSelectedNip(nip);
@@ -329,7 +348,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
               <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-purple-900">Rata-rata Supervisi:</span>
                 <span className="text-sm font-black text-purple-800">
-                  {kbm > 0 || administrasi > 0 ? Math.round(((kbm + administrasi) / 2) * 10) / 10 : 0}
+                  {kbm > 0 || autoAdministrasiScore > 0 ? Math.round(((kbm + autoAdministrasiScore) / 2) * 10) / 10 : 0}
                 </span>
               </div>
 

@@ -341,7 +341,7 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`NIP: ${config.headmaster_nip || '03.18.10.49'}`, colRight, signY + 23, { align: 'center' });
+    doc.text(`NIP: ${config.headmaster_nip || '03.13.01.13'}`, colRight, signY + 23, { align: 'center' });
 
     doc.save(`Rekap_Rapor_Diktendik_SMPIT_Pondok_Duta_${academicYear.replace('/', '_')}.pdf`);
   };

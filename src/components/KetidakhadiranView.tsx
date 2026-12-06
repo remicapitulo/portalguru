@@ -48,6 +48,7 @@ import {
   JenisKetidakhadiran,
   StatusKetidakhadiran
 } from '../types';
+import { isAdminOrKepsek as checkAdminOrKepsek, isSafeHttpOrBlobUrl } from '../utils/roles';
 import { dbService } from '../db/storage';
 import {
   penilaianService,
@@ -113,16 +114,7 @@ export const KetidakhadiranView: React.FC<KetidakhadiranViewProps> = ({
   allTeachers,
   ketidakhadiranList
 }) => {
-  const isTeacher = currentUser?.role?.toLowerCase() === 'guru';
-  const isAdminOrKepsek = Boolean(
-    currentUser &&
-      (currentUser.role?.toLowerCase() === 'admin' ||
-        currentUser.role?.toLowerCase() === 'administrator' ||
-        currentUser.role?.toLowerCase() === 'kepala_sekolah' ||
-        currentUser.role?.toLowerCase().includes('kepala') ||
-        (config.headmaster_nip && currentUser.nip === config.headmaster_nip) ||
-        (config.headmaster && currentUser.nama?.toLowerCase().includes(config.headmaster.toLowerCase().trim())))
-  );
+  const isAdminOrKepsek = checkAdminOrKepsek(currentUser, config);
 
   // Akses penuh untuk Tata Usaha (TU / Staf TU / Tendik / Administrasi)
   const isTataUsaha = Boolean(
@@ -203,7 +195,26 @@ export const KetidakhadiranView: React.FC<KetidakhadiranViewProps> = ({
     return `${y}-${m}`;
   });
 
-  const [activeTab, setActiveTab] = useState<SubTab>('daftar');
+  const KETIDAKHADIRAN_SUBTAB_KEY = 'portal_guru_ketidakhadiran_subtab';
+  const [activeTab, setActiveTab] = useState<SubTab>(() => {
+    try {
+      const saved = localStorage.getItem(KETIDAKHADIRAN_SUBTAB_KEY) as SubTab | null;
+      if (saved && (['daftar', 'kalender', 'form', 'rekap', 'spreadsheet'] as SubTab[]).includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'daftar';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(KETIDAKHADIRAN_SUBTAB_KEY, activeTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterJenis, setFilterJenis] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -334,8 +345,33 @@ export const KetidakhadiranView: React.FC<KetidakhadiranViewProps> = ({
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<KetidakhadiranItem | null>(null);
+  const [buktiPreview, setBuktiPreview] = useState<{
+    url: string;
+    name: string;
+    mime: string;
+    isObjectUrl?: boolean;
+  } | null>(null);
+  const buktiUrlRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const closeBuktiPreview = () => {
+    setBuktiPreview((prev) => {
+      if (prev?.isObjectUrl && prev.url.startsWith('blob:')) {
+        URL.revokeObjectURL(prev.url);
+      }
+      buktiUrlRef.current = null;
+      return null;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (buktiUrlRef.current && buktiUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(buktiUrlRef.current);
+      }
+    };
+  }, []);
 
   // Status Modal State (Ubah Status & Kelengkapan Surat oleh TU / Admin / Kepsek)
   const [statusModalItem, setStatusModalItem] = useState<KetidakhadiranItem | null>(null);
@@ -659,16 +695,30 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
 
   const waitingCount = stats.waiting;
 
-  // Handle Form Submit
+  // Preview Surat Bukti via React Modal (tanpa window.open)
   const handleOpenBukti = (url?: string, name?: string) => {
     if (!url) return;
-    if (url.startsWith('http')) {
-      window.open(url, '_blank');
+    const displayName = name || 'Surat_Bukti_Ketidakhadiran';
+    const trimmed = url.trim();
+
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      if (!isSafeHttpOrBlobUrl(trimmed)) {
+        setFeedback({ type: 'error', message: 'Tautan berkas bukti tidak valid.' });
+        return;
+      }
+      const lower = `${trimmed} ${displayName}`.toLowerCase();
+      const mime = /\.(png|jpe?g|gif|webp)(\?|$)/i.test(lower) ? 'image/*' : 'application/pdf';
+      if (buktiUrlRef.current && buktiUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(buktiUrlRef.current);
+        buktiUrlRef.current = null;
+      }
+      setBuktiPreview({ url: trimmed, name: displayName, mime, isObjectUrl: false });
       return;
     }
-    if (url.startsWith('data:')) {
+
+    if (trimmed.startsWith('data:')) {
       try {
-        const parts = url.split(',');
+        const parts = trimmed.split(',');
         const mime = parts[0].match(/:(.*?);/)?.[1] || 'application/pdf';
         const bstr = atob(parts[1]);
         let n = bstr.length;
@@ -678,9 +728,14 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
         }
         const blob = new Blob([u8arr], { type: mime });
         const blobUrl = URL.createObjectURL(blob);
-        window.open(blobUrl, '_blank');
+        if (buktiUrlRef.current && buktiUrlRef.current.startsWith('blob:')) {
+          URL.revokeObjectURL(buktiUrlRef.current);
+        }
+        buktiUrlRef.current = blobUrl;
+        setBuktiPreview({ url: blobUrl, name: displayName, mime, isObjectUrl: true });
       } catch (err) {
         console.warn('Gagal membuka berkas:', err);
+        setFeedback({ type: 'error', message: 'Berkas bukti tidak dapat dipratinjau.' });
       }
     }
   };
@@ -761,9 +816,12 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
 
       // 3. Otomatis sinkronisasi data dari Google Spreadsheet agar tabel seketika terupdate live
       try {
-        const syncRes = await penilaianService.fetchKetidakhadiran(activeGasUrl);
+        const syncRes = await penilaianService.fetchKetidakhadiran(activeGasUrl, { force: true });
         if (syncRes && syncRes.success && Array.isArray(syncRes.data)) {
-          dbService.replaceKetidakhadiran(syncRes.data);
+          const merged = syncRes.data.some((x) => x.id === createdItem.id)
+            ? syncRes.data
+            : [createdItem, ...syncRes.data];
+          dbService.replaceKetidakhadiran(merged);
         }
       } catch (syncErr) {
         console.warn('Auto-sync notice:', syncErr);
@@ -805,7 +863,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
     setSyncing(true);
     setFeedback(null);
     try {
-      const res = await penilaianService.fetchKetidakhadiran(activeGasUrl);
+      const res = await penilaianService.fetchKetidakhadiran(activeGasUrl, { force: true });
       if (res.success && Array.isArray(res.data)) {
         dbService.replaceKetidakhadiran(res.data);
         setFeedback({
@@ -1081,7 +1139,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
     doc.setFont('helvetica', 'bold');
     doc.text(config.headmaster || 'Abu Haripin, M.Pd', colRight, signY + 24, { align: 'center' });
     doc.setFont('helvetica', 'normal');
-    doc.text(`NIP: ${config.headmaster_nip || '03.18.10.49'}`, colRight, signY + 28, { align: 'center' });
+    doc.text(`NIP: ${config.headmaster_nip || '03.13.01.13'}`, colRight, signY + 28, { align: 'center' });
 
     const safePeriode = periodeLabelDoc.replace(/[^a-zA-Z0-9]/g, '_');
     doc.save(`Laporan_Ketidakhadiran_SMPIT_Pondok_Duta_${safePeriode}.pdf`);
@@ -1106,7 +1164,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white flex items-center gap-2.5">
               <CalendarX className="w-7 h-7 sm:w-8 sm:h-8 text-rose-400" />
-              <span>Daftar Ketidakhadiran Guru &amp; Tendik</span>
+              <span>Ketidakhadiran</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               Sistem pencatatan izin, sakit, cuti, dan penugasan dinas luar Pendidik SMPIT Pondok Duta yang terintegrasi langsung dengan database presensi &amp; kinerja.
@@ -1417,7 +1475,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                       const hasSurat = item.ada_surat === 'Ada Surat' || item.ada_surat === 'Ada' || (item.surat_bukti_url && !item.ada_surat);
 
                       return (
-                        <tr key={item.id} className="hover:bg-slate-50/80 transition-colors group">
+                        <tr key={`${item.id || 'kth'}-${index}`} className="hover:bg-slate-50/80 transition-colors group">
                           <td className="py-3.5 px-4 text-center font-bold text-slate-400">{index + 1}</td>
                           <td className="py-3.5 px-4 font-mono font-medium text-slate-700 whitespace-nowrap">
                             {isSingleDay ? (
@@ -1606,7 +1664,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
 
                 return (
                   <div
-                    key={item.id}
+                    key={`${item.id || 'kth-mob'}-${index}`}
                     className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs space-y-3 hover:border-slate-300 transition"
                   >
                     {/* Header Card: No, Jenis & Status */}
@@ -2416,7 +2474,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                 <tbody>
                   {filteredCetakList.length > 0 ? (
                     filteredCetakList.map((item, idx) => (
-                      <tr key={item.id} className="border-b border-slate-200">
+                      <tr key={`${item.id || 'kth-cetak'}-${idx}`} className="border-b border-slate-200">
                         <td className="py-2.5 px-2 text-center border border-slate-300 font-mono font-bold text-slate-500">{idx + 1}</td>
                         <td className="py-2.5 px-3 text-center border border-slate-300 font-mono text-[11px] whitespace-nowrap w-28">
                           {item.tanggal_awal === item.tanggal_akhir || !item.tanggal_akhir ? (
@@ -2466,7 +2524,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                   {config.headmaster || 'Abu Haripin, M.Pd'}
                 </p>
                 <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                  NIP: {config.headmaster_nip || '03.18.10.49'}
+                  NIP: {config.headmaster_nip || '03.13.01.13'}
                 </p>
               </div>
             </div>
@@ -3317,6 +3375,67 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                   </>
                 )}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL PRATINJAU BERKAS SURAT BUKTI */}
+      {buktiPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-150"
+          onClick={closeBuktiPreview}
+        >
+          <div
+            className="w-full max-w-3xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-slate-50/70">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-slate-900 truncate">{buktiPreview.name}</h3>
+                  <p className="text-[11px] text-slate-500">Pratinjau Surat / Dokumen Bukti</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={buktiPreview.url}
+                  download={buktiPreview.name}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-1.5 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka / Unduh</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={closeBuktiPreview}
+                  className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition cursor-pointer"
+                  title="Tutup Pratinjau"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto bg-slate-100 p-4 flex items-center justify-center min-h-[360px]">
+              {buktiPreview.mime.startsWith('image/') ? (
+                <img
+                  src={buktiPreview.url}
+                  alt={buktiPreview.name}
+                  className="max-w-full max-h-[70vh] object-contain rounded-xl shadow-sm bg-white"
+                />
+              ) : (
+                <iframe
+                  src={buktiPreview.url}
+                  title={buktiPreview.name}
+                  className="w-full h-[68vh] rounded-xl border border-slate-200 bg-white"
+                />
+              )}
             </div>
           </div>
         </div>

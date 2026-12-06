@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { X, MessageCircle, Mail, ExternalLink } from 'lucide-react';
 import { dbService } from './db/storage';
 import { spreadsheetService } from './db/spreadsheetService';
 import { penilaianService } from './db/penilaianService';
@@ -12,11 +13,66 @@ import { KaldikView } from './components/KaldikView';
 import { UsulanView } from './components/UsulanView';
 import { JurnalView } from './components/JurnalView';
 import { DataGuruView } from './components/DataGuruView';
-import { DatabaseManagerView } from './components/DatabaseManagerView';
+import { DatabaseManagerView, SettingsSectionType } from './components/DatabaseManagerView';
 import { ReportPrintView } from './components/ReportPrintView';
 import { UpdateEflyerView } from './components/UpdateEflyerView';
 import { PenilaianView } from './components/PenilaianView';
 import { KetidakhadiranView } from './components/KetidakhadiranView';
+import { isAdminOrKepsek, isTendikOrOBRole } from './utils/roles';
+
+const VALID_TABS: ReadonlyArray<NavItem | 'report-print'> = [
+  'beranda',
+  'perangkat',
+  'kaldik',
+  'usulan',
+  'jurnal',
+  'eflayer',
+  'ketidakhadiran',
+  'penilaian',
+  'data-guru',
+  'db-manager',
+  'report-print',
+];
+
+const VALID_SETTINGS_SECTIONS: ReadonlyArray<SettingsSectionType> = [
+  'pimpinan',
+  'spreadsheet',
+  'code',
+  'install',
+  'penilaian',
+  'eflayer',
+];
+
+const TAB_STORAGE_KEY = 'portal_guru_active_tab';
+const SETTINGS_SECTION_STORAGE_KEY = 'portal_guru_settings_section';
+
+function getInitialTab(): NavItem | 'report-print' {
+  try {
+    const hashTab = window.location.hash.replace(/^#\/?/, '').trim() as NavItem | 'report-print';
+    if (VALID_TABS.includes(hashTab)) {
+      return hashTab;
+    }
+    const savedTab = localStorage.getItem(TAB_STORAGE_KEY) as NavItem | 'report-print' | null;
+    if (savedTab && VALID_TABS.includes(savedTab)) {
+      return savedTab;
+    }
+  } catch {
+    // Ignore storage/location access errors
+  }
+  return 'beranda';
+}
+
+function getInitialSettingsSection(): SettingsSectionType {
+  try {
+    const savedSection = localStorage.getItem(SETTINGS_SECTION_STORAGE_KEY) as SettingsSectionType | null;
+    if (savedSection && VALID_SETTINGS_SECTIONS.includes(savedSection)) {
+      return savedSection;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'pimpinan';
+}
 
 export default function App() {
   const [db, setDb] = useState<AppDatabase>(dbService.getDatabase());
@@ -24,10 +80,12 @@ export default function App() {
     return dbService.getLoggedInUser();
   });
 
-  const [currentTab, setCurrentTab] = useState<NavItem | 'report-print'>('beranda');
+  const [currentTab, setCurrentTab] = useState<NavItem | 'report-print'>(() => getInitialTab());
+  const [dbManagerSection, setDbManagerSection] = useState<SettingsSectionType>(() => getInitialSettingsSection());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isDesktopCollapsed, setIsDesktopCollapsed] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(() => !dbService.getLoggedInUser());
+  const [developerModalOpen, setDeveloperModalOpen] = useState(false);
 
   // Subscribe to database changes and auto-sync from spreadsheet
   useEffect(() => {
@@ -65,19 +123,42 @@ export default function App() {
 
   const teachers = dbService.getTeachers();
 
-  const isAdmin = Boolean(
-    currentUser && (
-      (currentUser.role && (
-        currentUser.role.toLowerCase() === 'admin' ||
-        currentUser.role.toLowerCase() === 'administrator' ||
-        currentUser.role.toLowerCase().includes('admin')
-      )) ||
-      (db.config.headmaster_nip && currentUser.nip === db.config.headmaster_nip)
-    )
-  );
+  const isAdmin = isAdminOrKepsek(currentUser, db.config);
+  const isTendikOrOB = isTendikOrOBRole(currentUser);
 
-  const normalizedUserRole = (currentUser?.role || 'Guru').toLowerCase().trim();
-  const isTendikOrOB = normalizedUserRole === 'tendik' || normalizedUserRole === 'ob';
+  // Persist active tab to localStorage and URL hash so page refresh keeps the active menu
+  useEffect(() => {
+    try {
+      localStorage.setItem(TAB_STORAGE_KEY, currentTab);
+      const targetHash = `#${currentTab}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, '', targetHash);
+      }
+    } catch {
+      // Ignore storage/history errors
+    }
+  }, [currentTab]);
+
+  // Persist active settings section across reloads
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_SECTION_STORAGE_KEY, dbManagerSection);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [dbManagerSection]);
+
+  // Sync if user changes URL hash manually or via browser navigation
+  useEffect(() => {
+    const handleHashChange = () => {
+      const hashTab = window.location.hash.replace(/^#\/?/, '').trim() as NavItem | 'report-print';
+      if (VALID_TABS.includes(hashTab)) {
+        setCurrentTab(hashTab);
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
 
   // Route-guard: Automatically redirect users back to Beranda if attempting to open restricted menus
   useEffect(() => {
@@ -132,7 +213,10 @@ export default function App() {
             onToggleDesktopCollapse={() => setIsDesktopCollapsed(!isDesktopCollapsed)}
             onLogout={handleLogout}
             onOpenLogin={() => setLoginModalOpen(true)}
-            onOpenDbManager={isAdmin ? () => setCurrentTab('db-manager') : undefined}
+            onOpenDbManager={isAdmin ? () => {
+              setDbManagerSection('pimpinan');
+              setCurrentTab('db-manager');
+            } : undefined}
           />
         </div>
 
@@ -192,6 +276,10 @@ export default function App() {
               currentUser={currentUser}
               db={db}
               config={db.config}
+              onOpenEflyerSettings={isAdmin ? () => {
+                setDbManagerSection('eflayer');
+                setCurrentTab('db-manager');
+              } : undefined}
             />
           )}
 
@@ -209,6 +297,10 @@ export default function App() {
               currentUser={currentUser}
               config={db.config}
               allTeachers={teachers}
+              onOpenPenilaianSettings={isAdmin ? () => {
+                setDbManagerSection('penilaian');
+                setCurrentTab('db-manager');
+              } : undefined}
             />
           )}
 
@@ -227,6 +319,8 @@ export default function App() {
               db={db}
               config={db.config}
               onOpenReportPrint={() => setCurrentTab('report-print')}
+              initialSection={dbManagerSection}
+              onSectionChange={setDbManagerSection}
             />
           )}
 
@@ -240,13 +334,27 @@ export default function App() {
         </main>
 
         {/* Global Footer */}
-        <footer className="no-print mt-auto py-6 border-t border-slate-200/80 text-center text-xs text-slate-500 bg-white/60 space-y-1">
-          <p>
-            &copy; {new Date().getFullYear()} <strong>{db.config.school_name}</strong>. Seluruh Hak Cipta Dilindungi.
-          </p>
-          <p className="italic text-slate-400 text-[11px]">
-            &ldquo;Mendidik dengan Hati, Mengajar dengan Inspirasi, Mengelola dengan Rapi.&rdquo;
-          </p>
+        <footer className="no-print mt-auto py-5 px-4 sm:px-6 lg:px-8 border-t border-slate-200/80 text-xs text-slate-500 bg-white/60">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
+            <div className="space-y-0.5">
+              <p>
+                &copy; {new Date().getFullYear()} <strong>{db.config.school_name}</strong>. Seluruh Hak Cipta Dilindungi.
+              </p>
+              <p className="italic text-slate-400 text-[11px]">
+                &ldquo;Mendidik dengan Hati, Mengajar dengan Inspirasi, Mengelola dengan Rapi.&rdquo;
+              </p>
+            </div>
+            <p className="text-xs text-slate-500 shrink-0">
+              Dibuat Oleh:{' '}
+              <button
+                type="button"
+                onClick={() => setDeveloperModalOpen(true)}
+                className="font-bold text-emerald-600 hover:text-emerald-700 hover:underline transition cursor-pointer"
+              >
+                Abu Haripin
+              </button>
+            </p>
+          </div>
         </footer>
       </div>
 
@@ -257,6 +365,96 @@ export default function App() {
         onLoginSuccess={handleLoginSuccess}
         onAuthenticate={handleAuthenticate}
       />
+
+      {/* Hubungi Pengembang Modal */}
+      {developerModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-150"
+          onClick={() => setDeveloperModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-slate-900 text-white rounded-3xl shadow-2xl border border-slate-700/80 p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-black text-base text-white tracking-tight">
+                  Hubungi Pengembang
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Abu Haripin &middot; Jasa Pembuatan Aplikasi Web &amp; PWA
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeveloperModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                title="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Tertarik memesan aplikasi web, sistem SPMB sekolah, atau sistem manajemen lainnya? Silakan pilih saluran komunikasi berikut:
+            </p>
+
+            <div className="space-y-3">
+              <a
+                href="https://wa.me/6285310999527"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-950/50 hover:bg-emerald-950/80 border border-emerald-500/40 hover:border-emerald-400 transition group"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <MessageCircle className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-sm text-emerald-400 leading-tight">
+                      Chat via WhatsApp
+                    </p>
+                    <p className="text-xs text-slate-200 font-mono mt-0.5">
+                      0853-1099-9527
+                    </p>
+                  </div>
+                </div>
+                <ExternalLink className="w-4 h-4 text-emerald-400 group-hover:translate-x-0.5 transition shrink-0" />
+              </a>
+
+              <a
+                href="mailto:abuharipin@gmail.com"
+                className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-sky-950/50 hover:bg-sky-950/80 border border-sky-500/40 hover:border-sky-400 transition group"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <Mail className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-sm text-sky-400 leading-tight">
+                      Kirim Email
+                    </p>
+                    <p className="text-xs text-slate-200 truncate mt-0.5">
+                      abuharipin@gmail.com
+                    </p>
+                  </div>
+                </div>
+                <ExternalLink className="w-4 h-4 text-sky-400 group-hover:translate-x-0.5 transition shrink-0" />
+              </a>
+            </div>
+
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => setDeveloperModalOpen(false)}
+                className="px-5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

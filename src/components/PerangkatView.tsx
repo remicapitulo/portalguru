@@ -24,6 +24,7 @@ import {
 import { User, DocumentType, SemesterType, GradeClass, UploadRecord, SchoolConfig } from '../types';
 import { dbService } from '../db/storage';
 import { spreadsheetService } from '../db/spreadsheetService';
+import { isAdminOrKepsek } from '../utils/roles';
 
 interface PerangkatViewProps {
   currentUser: User | null;
@@ -57,10 +58,8 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
   allTeachers,
   onOpenReportPrint,
 }) => {
-  // If user is Admin, they can choose which teacher to inspect/manage. If Guru, locked to their own account.
-  const isAdmin =
-    currentUser?.role?.toLowerCase() === 'administrator' ||
-    currentUser?.role?.toLowerCase() === 'admin';
+  // If user is Admin/Kepsek, they can choose which teacher to inspect/manage. If Guru, locked to their own account.
+  const isAdmin = isAdminOrKepsek(currentUser, config);
 
   // Search filter for teacher selector
   const [teacherSearch, setTeacherSearch] = useState('');
@@ -168,11 +167,17 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
       (t) => t.nip === selectedTeacherId || t.id === selectedTeacherId || `T-${t.nip}` === selectedTeacherId
     ) || validTeachers[0];
 
-  // Calculate progress for active teacher (reacts to recordsVersion)
+  // Calculate progress & slot records map for active teacher in a single pass
   const progress = useMemo(() => {
     return activeTeacher
       ? dbService.calculateTeacherProgress(activeTeacher.nip || activeTeacher.id)
       : { percentage: 0, filledSlots: 0, totalSlots: 36, breakdown: {} as any };
+  }, [activeTeacher, recordsVersion]);
+
+  const slotRecordsMap = useMemo(() => {
+    return activeTeacher
+      ? dbService.getUploadRecordsGroupedBySlot(activeTeacher.nip || activeTeacher.id)
+      : new Map<string, UploadRecord[]>();
   }, [activeTeacher, recordsVersion]);
 
   // Helper: Read file as base64 string
@@ -326,6 +331,7 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
           file_size: `${(file.size / (1024 * 1024)).toFixed(2)} MB`,
           status: 'uploaded'
         });
+        setRecordsVersion((v) => v + 1);
       } catch (err: any) {
         results.push({
           fileName: finalFileName,
@@ -335,24 +341,30 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
       }
     }
 
-    // Refresh from Google Spreadsheet in background
-    spreadsheetService.fetchPerangkat().then((freshRes) => {
+    // Refresh from Google Spreadsheet in background (force bypass cache)
+    spreadsheetService.fetchPerangkat({ force: true }).then((freshRes) => {
       if (freshRes && freshRes.success && Array.isArray(freshRes.data)) {
-        const mappedRecords: UploadRecord[] = freshRes.data.map((r: any, idx: number) => ({
-          id: r.id || `REC-${idx + 1}`,
-          teacher_id: String(r.teacher_id || '').trim(),
-          teacher_name: r.file_name ? r.file_name.split('-').pop()?.split('.')[0] : '',
-          doc_type: (r.doc_type || 'MODUL') as any,
-          semester: (r.semester || 'Semester 1') as any,
-          kelas: (r.kelas || 'Kelas 7') as any,
-          status: (r.status || 'uploaded') as any,
-          file_name: r.file_name || 'Berkas.pdf',
-          uploaded_at: r.upload_date || new Date().toISOString(),
-          academic_year: r.academic_year || config.academic_year,
-          file_url: r.file_url || 'https://drive.google.com',
-          file_size: '1.2 MB'
-        }));
+        const mappedRecords: UploadRecord[] = freshRes.data.map((r: any, idx: number) => {
+          const tail = r.file_name ? String(r.file_name).split('-').pop() || '' : '';
+          const lastDotIdx = tail.lastIndexOf('.');
+          const parsedTeacherName = (lastDotIdx > 0 ? tail.substring(0, lastDotIdx) : tail).trim();
+          return {
+            id: r.id || `REC-${idx + 1}`,
+            teacher_id: String(r.teacher_id || '').trim(),
+            teacher_name: parsedTeacherName || activeTeacher?.nama || '',
+            doc_type: (r.doc_type || 'MODUL') as any,
+            semester: (r.semester || 'Semester 1') as any,
+            kelas: (r.kelas || 'Kelas 7') as any,
+            status: (r.status || 'uploaded') as any,
+            file_name: r.file_name || 'Berkas.pdf',
+            uploaded_at: r.upload_date || new Date().toISOString(),
+            academic_year: r.academic_year || config.academic_year,
+            file_url: r.file_url || 'https://drive.google.com',
+            file_size: '1.2 MB'
+          };
+        });
         dbService.replaceUploadRecords(mappedRecords);
+        setRecordsVersion((v) => v + 1);
       }
     }).catch(() => {});
 
@@ -485,60 +497,67 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
       />
 
       {/* Header and Teacher Selector */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold text-pink-600 mb-1">
-            <FileCheck2 className="w-4 h-4" />
-            <span>SISTEM 36 KATEGORI ADMINISTRASI PEMBELAJARAN</span>
-          </div>
-          <h1 className="text-xl lg:text-2xl font-black text-slate-900">
-            Perangkat Pembelajaran Guru
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Dukungan upload langsung multi-file dengan penomoran otomatis (Contoh: MODUL1, MODUL2, dst.)
-          </p>
+      <section className="relative rounded-2xl sm:rounded-3xl bg-linear-to-r from-pink-900 via-rose-950 to-slate-950 text-white p-5 sm:p-7 shadow-xl border border-pink-800/40">
+        <div className="absolute inset-0 overflow-hidden rounded-2xl sm:rounded-3xl pointer-events-none">
+          <div className="absolute -right-16 -top-16 w-80 h-80 bg-pink-500/15 rounded-full blur-3xl" />
+          <div className="absolute right-1/3 -bottom-16 w-72 h-72 bg-rose-500/10 rounded-full blur-3xl" />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* If admin, dropdown to switch teachers with quick search */}
-          {/* UNIFIED SEARCHABLE TEACHER COMBOBOX (Menyatu: 1 trigger, dropdown dengan pencarian terintegrasi & urutan A-Z) */}
-          {isAdmin ? (
-            <div className="relative" ref={teacherMenuRef}>
-              {/* Trigger Button: Tampilan tunggal yang rapi tanpa banyak kotak dialog */}
-              <button
-                type="button"
-                onClick={() => {
-                  setIsTeacherMenuOpen((prev) => !prev);
-                  setTimeout(() => teacherInputRef.current?.focus(), 80);
-                }}
-                className={`flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border transition text-left cursor-pointer shadow-xs ${
-                  isTeacherMenuOpen
-                    ? 'bg-blue-50 border-blue-600 ring-2 ring-blue-600/20'
-                    : 'bg-white border-slate-200 hover:border-blue-400 hover:bg-slate-50'
-                }`}
-                title="Klik untuk mencari dan memilih guru"
-              >
-                <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center font-black text-xs shrink-0">
-                  {activeTeacher?.nama?.charAt(0).toUpperCase() || 'G'}
-                </div>
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-pink-300">
+              <FileCheck2 className="w-4 h-4 shrink-0" />
+              <span>Sistem 36 Kategori Administrasi Pembelajaran</span>
+              <span aria-hidden="true">·</span>
+              <span>TA {config.academic_year}</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
+              Perangkat Pembelajaran Guru
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+              Dukungan upload langsung multi-file dengan penomoran otomatis (Contoh: MODUL1, MODUL2, dst.)
+            </p>
+          </div>
 
-                <div className="min-w-0 max-w-[170px] sm:max-w-[240px]">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Guru Terpilih:</span>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {/* UNIFIED SEARCHABLE TEACHER COMBOBOX (Menyatu: 1 trigger, dropdown dengan pencarian terintegrasi & urutan A-Z) */}
+            {isAdmin ? (
+              <div className="relative" ref={teacherMenuRef}>
+                {/* Trigger Button: Tampilan tunggal yang rapi tanpa banyak kotak dialog */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsTeacherMenuOpen((prev) => !prev);
+                    setTimeout(() => teacherInputRef.current?.focus(), 80);
+                  }}
+                  className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl border transition text-left cursor-pointer ${
+                    isTeacherMenuOpen
+                      ? 'bg-white/20 border-pink-300 ring-2 ring-pink-400/30 text-white'
+                      : 'bg-white/10 border-white/20 hover:bg-white/20 text-white'
+                  }`}
+                  title="Klik untuk mencari dan memilih guru"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-white/15 text-pink-200 flex items-center justify-center font-black text-xs shrink-0">
+                    {activeTeacher?.nama?.charAt(0).toUpperCase() || 'G'}
                   </div>
-                  <p className="text-xs font-black text-slate-800 truncate leading-tight">
-                    {activeTeacher?.nama || 'Pilih Guru'}
-                  </p>
-                  <p className="text-[10px] text-slate-500 truncate leading-tight">
-                    {activeTeacher?.mapel || 'Guru'} {activeTeacher?.nip ? `• NIK: ${activeTeacher.nip}` : ''}
-                  </p>
-                </div>
 
-                <div className="flex items-center gap-1 pl-1 text-slate-400 shrink-0">
-                  <Search className="w-3.5 h-3.5 text-blue-600" />
-                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isTeacherMenuOpen ? 'rotate-180 text-blue-600' : ''}`} />
-                </div>
-              </button>
+                  <div className="min-w-0 max-w-[170px] sm:max-w-[220px]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-pink-200/80">Guru Terpilih</span>
+                    </div>
+                    <p className="text-xs font-bold text-white truncate leading-tight">
+                      {activeTeacher?.nama || 'Pilih Guru'}
+                    </p>
+                    <p className="text-[10px] text-slate-300 truncate leading-tight">
+                      {activeTeacher?.mapel || 'Guru'} {activeTeacher?.nip ? `• ${activeTeacher.nip}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1 pl-1 text-pink-200 shrink-0">
+                    <Search className="w-3.5 h-3.5" />
+                    <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isTeacherMenuOpen ? 'rotate-180' : ''}`} />
+                  </div>
+                </button>
 
               {/* Integrated Search & Dropdown List */}
               {isTeacherMenuOpen && (
@@ -645,10 +664,10 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="flex items-center gap-2 px-3 py-1.5 sm:px-3.5 sm:py-2 bg-blue-50/90 rounded-xl sm:rounded-2xl border border-blue-200/70 text-blue-950 text-xs font-bold min-w-0">
+            <div className="flex items-center gap-2 px-3.5 py-2 bg-white/10 rounded-xl border border-white/20 text-white text-xs font-bold min-w-0">
               <span className="truncate">{activeTeacher?.nama}</span>
               {activeTeacher?.mapel && (
-                <span className="text-blue-600 font-medium truncate shrink-0">({activeTeacher?.mapel})</span>
+                <span className="text-pink-200 font-medium truncate shrink-0">({activeTeacher?.mapel})</span>
               )}
             </div>
           )}
@@ -658,10 +677,10 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
               href={`https://drive.google.com/drive/folders/${config.drive_folder_perangkat_id}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
+              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
               title="Buka Folder Google Drive Perangkat Pembelajaran"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-indigo-600" />
+              <FolderOpen className="w-3.5 h-3.5 text-pink-300 shrink-0" />
               <span className="hidden sm:inline">Folder Drive Perangkat</span>
               <span className="sm:hidden">Drive</span>
             </a>
@@ -670,14 +689,15 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
           {onOpenReportPrint && (
             <button
               onClick={onOpenReportPrint}
-              className="px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs transition cursor-pointer"
+              className="px-4 py-2.5 bg-white hover:bg-pink-50 text-pink-950 rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5 text-blue-600" />
+              <Download className="w-3.5 h-3.5 text-pink-700 shrink-0" />
               <span>Unduh Laporan PDF</span>
             </button>
           )}
+          </div>
         </div>
-      </div>
+      </section>
 
       {/* OVERALL TEACHER PROGRESS CARD */}
       {activeTeacher && (
@@ -859,9 +879,7 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
                 <div className="p-5 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {SEMESTERS.filter((s) => activeSemFilter === 'ALL' || activeSemFilter === s).map((sem) =>
                     CLASSES.filter((c) => activeClassFilter === 'ALL' || activeClassFilter === c).map((kls) => {
-                      const records = activeTeacher
-                        ? dbService.getUploadRecordsForSlot(activeTeacher.nip || activeTeacher.id, docType, sem, kls)
-                        : [];
+                      const records = slotRecordsMap.get(`${docType}|${sem}|${kls}`) || [];
                       const hasRecords = records.length > 0;
 
                       return (

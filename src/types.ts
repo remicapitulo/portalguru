@@ -1,4 +1,17 @@
-export type UserRole = 'Administrator' | 'Guru' | 'Tendik' | 'OB' | 'admin' | 'guru' | 'tendik' | 'ob';
+export type UserRole =
+  | 'Administrator'
+  | 'Kepsek'
+  | 'Kepala Sekolah'
+  | 'Wakasek'
+  | 'Guru'
+  | 'Tendik'
+  | 'OB'
+  | 'admin'
+  | 'kepsek'
+  | 'wakasek'
+  | 'guru'
+  | 'tendik'
+  | 'ob';
 
 export interface User {
   id: string;
@@ -101,6 +114,7 @@ export interface SchoolConfig {
   drive_folder_perangkat_name?: string;
   spreadsheet_id: string;
   apps_script_url: string;
+  eflayer_spreadsheet_id?: string;
   eflayer_apps_script_url?: string;
   penilaian_spreadsheet_id?: string;
   penilaian_apps_script_url?: string;

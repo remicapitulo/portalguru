@@ -7,10 +7,12 @@ import {
   Trash2,
   Users,
   CheckCircle2,
-  FileSpreadsheet
+  FileSpreadsheet,
+  AlertCircle
 } from 'lucide-react';
 import { JurnalItem, User } from '../types';
 import { dbService } from '../db/storage';
+import { isAdminOrKepsek } from '../utils/roles';
 
 interface JurnalViewProps {
   currentUser: User | null;
@@ -21,9 +23,10 @@ export const JurnalView: React.FC<JurnalViewProps> = ({
   currentUser,
   jurnalList,
 }) => {
-  const isAdmin = currentUser?.role === 'Administrator';
+  const isAdmin = isAdminOrKepsek(currentUser);
   const [modalOpen, setModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
   // Form states
   const [tanggal, setTanggal] = useState(new Date().toISOString().split('T')[0]);
@@ -72,36 +75,45 @@ export const JurnalView: React.FC<JurnalViewProps> = ({
   };
 
   const handleDelete = (id: string) => {
-    if (confirm('Hapus catatan jurnal mengajar ini?')) {
-      dbService.deleteJurnal(id);
-    }
+    setDeleteTargetId(id);
+  };
+
+  const confirmDelete = () => {
+    if (!deleteTargetId) return;
+    dbService.deleteJurnal(deleteTargetId);
+    setDeleteTargetId(null);
   };
 
   return (
     <div className="space-y-7 max-w-7xl mx-auto pb-12">
       {/* Top Banner */}
-      <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold text-teal-600 mb-1">
-            <BookOpenCheck className="w-4 h-4" />
-            <span>AGENDA HARIAN KELAS</span>
-          </div>
-          <h1 className="text-xl lg:text-2xl font-black text-slate-900">
-            Jurnal Mengajar & Presensi Kelas
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Pencatatan materi harian, alokasi jam tatap muka, kehadiran siswa, dan refleksi pembelajaran
-          </p>
-        </div>
+      <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-linear-to-r from-teal-800 via-teal-950 to-slate-950 text-white p-5 sm:p-7 shadow-xl border border-teal-700/40">
+        <div className="absolute -right-16 -top-16 w-80 h-80 bg-teal-500/15 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute right-1/3 -bottom-16 w-72 h-72 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
 
-        <button
-          onClick={() => setModalOpen(true)}
-          className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-2 shadow-xs hover:shadow transition self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Isi Jurnal Mengajar Baru</span>
-        </button>
-      </div>
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-teal-300">
+              <BookOpenCheck className="w-4 h-4 shrink-0" />
+              <span>Agenda Harian Kelas</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
+              Jurnal Mengajar &amp; Presensi Kelas
+            </h1>
+            <p className="text-xs sm:text-sm text-teal-100/85 max-w-2xl leading-relaxed">
+              Pencatatan materi harian, alokasi jam tatap muka, kehadiran siswa, dan refleksi pembelajaran
+            </p>
+          </div>
+
+          <button
+            onClick={() => setModalOpen(true)}
+            className="px-4 py-2.5 rounded-xl bg-white hover:bg-teal-50 text-teal-950 font-bold text-xs flex items-center gap-2 shadow-sm transition self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>Isi Jurnal Mengajar Baru</span>
+          </button>
+        </div>
+      </section>
 
       {/* Search and Filters */}
       <div className="flex items-center justify-between gap-4">
@@ -341,6 +353,42 @@ export const JurnalView: React.FC<JurnalViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL KONFIRMASI HAPUS JURNAL */}
+      {deleteTargetId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-100 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-black text-slate-900 text-base">Hapus Catatan Jurnal?</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Catatan jurnal mengajar yang dipilih akan dihapus secara permanen dari riwayat Anda.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetId(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={confirmDelete}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs transition cursor-pointer flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Ya, Hapus</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

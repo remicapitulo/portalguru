@@ -13,6 +13,7 @@ interface AbsensiTabProps {
   isAdmin: boolean;
   activeGasUrl: string;
   onDataUpdated: () => void;
+  refreshTrigger?: number;
 }
 
 export const AbsensiTab: React.FC<AbsensiTabProps> = ({
@@ -24,6 +25,7 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
   isAdmin,
   activeGasUrl,
   onDataUpdated,
+  refreshTrigger = 0,
 }) => {
   const isTeacher = currentUser?.role?.toLowerCase() === 'guru';
   const canEdit = isAdmin && !isTeacher;
@@ -39,9 +41,14 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
 
   const selectedTeacher = evaluatedTeachers.find((t) => t.nip === selectedNip) || null;
 
+  const [eflyerVersion, setEflyerVersion] = useState(0);
+
   // Tarik update data spreadsheet Eflyer saat komponen dibuka
   useEffect(() => {
-    eflyerService.fetchSpreadsheetReports().catch(() => {});
+    eflyerService
+      .fetchSpreadsheetReports()
+      .then(() => setEflyerVersion((v) => v + 1))
+      .catch(() => {});
   }, []);
 
   const currentRecord = selectedNip
@@ -60,6 +67,26 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    const validNip = !canEdit && currentUser
+      ? currentUser.nip
+      : (evaluatedTeachers.some((t) => t.nip === selectedNip) ? selectedNip : (evaluatedTeachers[0]?.nip || ''));
+    if (validNip !== selectedNip) {
+      setSelectedNip(validNip);
+      return;
+    }
+    const rec = validNip ? penilaianService.getAbsensi(validNip, academicYear, semester) : undefined;
+    setKehadiran(rec?.kehadiran || 0);
+    setKeterlambatan(rec?.keterlambatan || 0);
+    setKepulangan(rec?.kepulangan || 0);
+    setDoaBersama(rec?.doa_bersama || 0);
+    setCatatan(rec?.catatan || '');
+  }, [selectedNip, academicYear, semester, refreshTrigger, canEdit, currentUser?.nip]);
+
+  useEffect(() => {
+    setShareEflyer(autoEflyerPoin);
+  }, [autoEflyerPoin, eflyerVersion]);
 
   const handleSelectTeacher = (nip: string) => {
     setSelectedNip(nip);

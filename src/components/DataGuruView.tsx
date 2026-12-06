@@ -21,6 +21,7 @@ import {
 import { User, SchoolConfig, AppDatabase, DocumentType } from '../types';
 import { dbService } from '../db/storage';
 import { spreadsheetService } from '../db/spreadsheetService';
+import { isAdminOrKepsek } from '../utils/roles';
 
 interface DataGuruViewProps {
   currentUser: User | null;
@@ -111,7 +112,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
   db,
   onOpenReportPrint,
 }) => {
-  const isAdmin = currentUser?.role?.toLowerCase() === 'administrator' || currentUser?.role?.toLowerCase() === 'admin';
+  const isAdmin = isAdminOrKepsek(currentUser, config);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeGroupTab, setActiveGroupTab] = useState<'guru' | 'tendik' | 'semua'>('guru');
 
@@ -189,12 +190,23 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
     });
   }, [displayedByGroup, searchTerm]);
 
+  // Pre-memoized progress map for all personnel (invalidated only when personnel or upload records change)
+  const teacherProgressMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof dbService.calculateTeacherProgress>>();
+    validPersonnel.forEach((person) => {
+      const key = person.id || person.nip;
+      map.set(key, dbService.calculateTeacherProgress(key));
+    });
+    return map;
+  }, [validPersonnel, db.uploadRecords]);
+
   // Summary statistics for Kelompok Guru
   const guruStats = useMemo(() => {
     let totalSlotsFilled = 0;
     let completeTeachers = 0;
     guruList.forEach((g) => {
-      const prog = dbService.calculateTeacherProgress(g.id || g.nip);
+      const key = g.id || g.nip;
+      const prog = teacherProgressMap.get(key) || dbService.calculateTeacherProgress(key);
       totalSlotsFilled += prog.filledSlots;
       if (prog.percentage >= 100) completeTeachers++;
     });
@@ -205,7 +217,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
       avgPercentage,
       totalSlotsFilled,
     };
-  }, [guruList]);
+  }, [guruList, teacherProgressMap]);
 
   // Summary statistics for Kelompok Tendik
   const tendikStats = useMemo(() => {
@@ -270,13 +282,16 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
     e.preventDefault();
     if (!nip.trim() || !nama.trim()) return;
 
+    const trimmedPassword = password.trim();
     const userData = {
       nip: nip.trim(),
       nama: nama.trim(),
       mapel: mapel.trim(),
       role: role.trim() || 'Guru',
       email: email.trim() || undefined,
-      password: password.trim() || 'guru123',
+      ...(editingTeacherId
+        ? (trimmedPassword ? { password: trimmedPassword } : {})
+        : { password: trimmedPassword || 'guru123' }),
     };
 
     if (editingTeacherId) {
@@ -311,54 +326,61 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Top Header Card */}
-      <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 mb-1">
-            <Users className="w-4 h-4" />
-            <span>PORTAL DATA PENDIDIK & TENAGA KEPENDIDIKAN</span>
+      <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-linear-to-r from-indigo-800 via-indigo-950 to-slate-950 text-white p-5 sm:p-7 shadow-xl border border-indigo-700/40">
+        <div className="absolute -right-16 -top-16 w-80 h-80 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute right-1/3 -bottom-16 w-72 h-72 bg-violet-500/10 rounded-full blur-3xl pointer-events-none" />
+
+        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
+              <Users className="w-4 h-4 shrink-0" />
+              <span>Portal Data Pendidik &amp; Tenaga Kependidikan</span>
+              <span aria-hidden="true">·</span>
+              <span>TA {config.academic_year}</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
+              Data Guru &amp; Rekapitulasi Administrasi
+            </h1>
+            <p className="text-xs sm:text-sm text-indigo-100/85 max-w-2xl leading-relaxed">
+              Sistem pengelompokan resmi terbagi menjadi <strong className="text-white">Kelompok Guru</strong> (Pendidik non-Kepala Sekolah) dan <strong className="text-white">Kelompok Tendik</strong> (Kepala Sekolah, Tendik &amp; OB).
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            Data Guru & Rekapitulasi Administrasi
-          </h1>
-          <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-            Sistem pengelompokan resmi terbagi menjadi <strong>Kelompok Guru</strong> (Pendidik non-Kepala Sekolah) dan <strong>Kelompok Tendik</strong> (Kepala Sekolah, Tendik & OB).
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {isAdmin && (
+              <button
+                onClick={handleRestoreInitial}
+                className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-100 border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+                title="Pulihkan data nama guru sesuai database sheet"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                <span className="hidden sm:inline">Pulihkan Data Sheet</span>
+                <span className="sm:hidden">Reset</span>
+              </button>
+            )}
+
+            {onOpenReportPrint && (
+              <button
+                onClick={onOpenReportPrint}
+                className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-indigo-300 shrink-0" />
+                <span>Unduh Laporan PDF</span>
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                onClick={handleOpenAdd}
+                className="px-4 py-2.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-950 font-bold text-xs flex items-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4 text-indigo-700 shrink-0" />
+                <span>Tambah {activeGroupTab === 'tendik' ? 'Tendik/OB' : 'Guru'}</span>
+              </button>
+            )}
+          </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {isAdmin && (
-            <button
-              onClick={handleRestoreInitial}
-              className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-              title="Pulihkan data nama guru sesuai database sheet"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden sm:inline">Pulihkan Data Sheet</span>
-              <span className="sm:hidden">Reset</span>
-            </button>
-          )}
-
-          {onOpenReportPrint && (
-            <button
-              onClick={onOpenReportPrint}
-              className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs transition cursor-pointer"
-            >
-              <Download className="w-4 h-4 text-blue-600" />
-              <span>Unduh Laporan PDF</span>
-            </button>
-          )}
-
-          {isAdmin && (
-            <button
-              onClick={handleOpenAdd}
-              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-2 shadow-xs hover:shadow transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tambah {activeGroupTab === 'tendik' ? 'Tendik/OB' : 'Guru'}</span>
-            </button>
-          )}
-        </div>
-      </div>
+      </section>
 
       {/* 2-GROUP SEGMENTED SWITCHER (Kelompok Guru & Kelompok Tendik) */}
       <div className="bg-slate-100/90 p-1.5 rounded-2xl flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 border border-slate-200/90 shadow-2xs">
@@ -553,7 +575,8 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
                   </tr>
                 ) : (
                   filteredPersonnel.map((teacher) => {
-                    const prog = dbService.calculateTeacherProgress(teacher.id || teacher.nip);
+                    const tKey = teacher.id || teacher.nip;
+                    const prog = teacherProgressMap.get(tKey) || dbService.calculateTeacherProgress(tKey);
 
                     return (
                       <tr key={teacher.id || teacher.nip} className="hover:bg-slate-50/80 transition">
@@ -661,7 +684,8 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
               </div>
             ) : (
               filteredPersonnel.map((teacher) => {
-                const prog = dbService.calculateTeacherProgress(teacher.id || teacher.nip);
+                const tKey = teacher.id || teacher.nip;
+                const prog = teacherProgressMap.get(tKey) || dbService.calculateTeacherProgress(tKey);
                 const isFull = prog.percentage >= 100;
                 const isHalf = prog.percentage >= 50;
 
@@ -854,7 +878,8 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
                                  (person.mapel || '').toLowerCase().includes('kebersihan');
 
                     // Check if headmaster/tendik also has uploaded teaching documents
-                    const prog = dbService.calculateTeacherProgress(person.id || person.nip);
+                    const pKey = person.id || person.nip;
+                    const prog = teacherProgressMap.get(pKey) || dbService.calculateTeacherProgress(pKey);
 
                     return (
                       <tr key={person.id || person.nip} className="hover:bg-slate-50/80 transition">
@@ -1258,9 +1283,9 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
                     type="text"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan Password"
+                    placeholder={editingTeacherId ? 'Kosongkan jika tidak mengubah password' : 'Masukkan Password'}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:border-indigo-600 outline-none font-mono"
-                    required
+                    required={!editingTeacherId}
                   />
                 </div>
               </div>

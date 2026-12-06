@@ -1,5 +1,6 @@
 import { AcademicEvent, UsulanItem, User, UploadRecord } from '../types';
 import { dbService } from './storage';
+import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
 
 export interface SpreadsheetFolderInfo {
   success: boolean;
@@ -11,127 +12,188 @@ export interface SpreadsheetFolderInfo {
   message?: string;
 }
 
+export interface FetchOptions {
+  force?: boolean;
+  ttlMs?: number;
+}
+
 class GoogleSpreadsheetService {
+  private readCache = new Map<string, { data: any; timestamp: number }>();
+  private inFlightRequests = new Map<string, Promise<any>>();
+  private inFlightSyncAll: Promise<{ success: boolean; message: string }> | null = null;
+  private readonly defaultTtlMs = 45_000;
+
   private getApiUrl(): string {
     const config = dbService.getConfig();
     return config.apps_script_url || 'https://script.google.com/macros/s/AKfycby599LImP-J6RkN-zYc77G1MhqYFtCz8-GfzT_8zi8vUVXIkSFs2A6KhI5B7obT9Ft2/exec';
   }
 
+  public invalidateCache(action?: string): void {
+    if (action) {
+      const apiUrl = this.getApiUrl();
+      this.readCache.delete(`${apiUrl}|${action}`);
+      this.readCache.delete(`${apiUrl}|getAll`);
+    } else {
+      this.readCache.clear();
+    }
+    invalidateServerGasCache(this.getApiUrl());
+  }
+
+  private setReadCache(apiUrl: string, action: string, payload: any) {
+    this.readCache.set(`${apiUrl}|${action}`, {
+      data: payload,
+      timestamp: Date.now(),
+    });
+  }
+
+  private async cachedGetAction<T>(
+    action: string,
+    options?: FetchOptions,
+    fallbackMsg = 'Gagal terhubung ke Google Apps Script: '
+  ): Promise<T> {
+    const apiUrl = this.getApiUrl();
+    const cacheKey = `${apiUrl}|${action}`;
+    const ttlMs = options?.ttlMs ?? this.defaultTtlMs;
+
+    if (!options?.force) {
+      const cached = this.readCache.get(cacheKey);
+      if (cached && Date.now() - cached.timestamp < ttlMs) {
+        return cached.data as T;
+      }
+      const existingFlight = this.inFlightRequests.get(cacheKey);
+      if (existingFlight) {
+        return existingFlight as Promise<T>;
+      }
+    }
+
+    let requestPromise: Promise<any> | null = null;
+    requestPromise = (async () => {
+      try {
+        const url = `${apiUrl}?action=${encodeURIComponent(action)}&_t=${Date.now()}`;
+        const res = await cachedGasGet(url, { force: options?.force });
+        const json = await res.json();
+        if (json && json.success) {
+          this.setReadCache(apiUrl, action, json);
+        }
+        return json;
+      } catch (err: any) {
+        console.warn(`Live ${action} failed, using cached data:`, err);
+        return {
+          success: false,
+          message: fallbackMsg + (err?.message || String(err)),
+        };
+      } finally {
+        if (this.inFlightRequests.get(cacheKey) === requestPromise) {
+          this.inFlightRequests.delete(cacheKey);
+        }
+      }
+    })();
+
+    this.inFlightRequests.set(cacheKey, requestPromise);
+    return requestPromise as Promise<T>;
+  }
+
   // 1. Fetch Events & Academic Year from Sheet "event" & "Academic Year"
-  public async fetchEvents(): Promise<{
+  public async fetchEvents(options?: FetchOptions): Promise<{
     success: boolean;
     data?: AcademicEvent[];
     academicFolder?: SpreadsheetFolderInfo;
     message?: string;
   }> {
-    try {
-      const url = `${this.getApiUrl()}?action=getEvents&_t=${Date.now()}`;
-      const res = await fetch(url, { method: 'GET' });
-      const json = await res.json();
-      return json;
-    } catch (err: any) {
-      console.warn('Live fetchEvents failed, using cached data:', err);
-      return {
-        success: false,
-        message: 'Gagal terhubung ke Google Apps Script: ' + (err.message || String(err)),
-      };
-    }
+    return this.cachedGetAction('getEvents', options);
   }
 
   // 2. Fetch Usulan from Sheet "usulan_guru"
-  public async fetchUsulan(): Promise<{
+  public async fetchUsulan(options?: FetchOptions): Promise<{
     success: boolean;
     data?: UsulanItem[];
     message?: string;
   }> {
-    try {
-      const url = `${this.getApiUrl()}?action=getUsulan&_t=${Date.now()}`;
-      const res = await fetch(url, { method: 'GET' });
-      const json = await res.json();
-      return json;
-    } catch (err: any) {
-      console.warn('Live fetchUsulan failed, using cached data:', err);
-      return {
-        success: false,
-        message: 'Gagal terhubung ke Google Apps Script: ' + (err.message || String(err)),
-      };
-    }
+    return this.cachedGetAction('getUsulan', options);
   }
 
   // 3. Fetch Users from Sheet "user"
-  public async fetchUsers(): Promise<{
+  public async fetchUsers(options?: FetchOptions): Promise<{
     success: boolean;
     data?: User[];
     message?: string;
   }> {
-    try {
-      const url = `${this.getApiUrl()}?action=getUsers&_t=${Date.now()}`;
-      const res = await fetch(url, { method: 'GET' });
-      const json = await res.json();
-      return json;
-    } catch (err: any) {
-      console.warn('Live fetchUsers failed, using cached data:', err);
-      return {
-        success: false,
-        message: 'Gagal terhubung ke Google Apps Script: ' + (err.message || String(err)),
-      };
-    }
+    return this.cachedGetAction('getUsers', options);
   }
 
   // 4. Fetch Perangkat Pembelajaran from Sheet "PerangkatPembelajaran"
-  public async fetchPerangkat(): Promise<{
+  public async fetchPerangkat(options?: FetchOptions): Promise<{
     success: boolean;
     data?: any[];
     message?: string;
   }> {
-    try {
-      const url = `${this.getApiUrl()}?action=getPerangkat&_t=${Date.now()}`;
-      const res = await fetch(url, { method: 'GET' });
-      const json = await res.json();
-      return json;
-    } catch (err: any) {
-      console.warn('Live fetchPerangkat failed, using cached data:', err);
-      return {
-        success: false,
-        message: 'Gagal terhubung ke Google Apps Script: ' + (err.message || String(err)),
-      };
-    }
+    return this.cachedGetAction('getPerangkat', options);
   }
 
   // 5. Fetch Settings (Pimpinan, Logo, Instansi) from Sheet "settings"
-  public async fetchSettings(): Promise<{
+  public async fetchSettings(options?: FetchOptions): Promise<{
     success: boolean;
     data?: Record<string, any>;
     message?: string;
   }> {
-    try {
-      const url = `${this.getApiUrl()}?action=getSettings&_t=${Date.now()}`;
-      const res = await fetch(url, { method: 'GET' });
-      const json = await res.json();
-      return json;
-    } catch (err: any) {
-      console.warn('Live fetchSettings failed, using cached data:', err);
-      return {
-        success: false,
-        message: 'Gagal terhubung ke Google Apps Script: ' + (err.message || String(err)),
-      };
-    }
+    return this.cachedGetAction('getSettings', options);
   }
 
-  // 6. Complete Sync: Updates Events, Usulan, Perangkat, Users, and Settings from Sheet into the DB
-  public async syncAll(): Promise<{ success: boolean; message: string }> {
-    try {
-      dbService.updateSyncStatus('syncing');
+  // 6. Complete Sync: Attempts unified action=getAll (1 request), falling back cleanly to 5 parallel calls for legacy GAS
+  public async syncAll(options?: FetchOptions): Promise<{ success: boolean; message: string }> {
+    if (!options?.force && this.inFlightSyncAll) {
+      return this.inFlightSyncAll;
+    }
 
-      const [eventsRes, usulanRes, usersRes, perangkatRes, settingsRes] = await Promise.all([
-        this.fetchEvents(),
-        this.fetchUsulan(),
-        this.fetchUsers(),
-        this.fetchPerangkat(),
-        this.fetchSettings(),
-      ]);
+    let syncTask: Promise<{ success: boolean; message: string }> | null = null;
+    syncTask = (async (): Promise<{ success: boolean; message: string }> => {
+      try {
+        dbService.updateSyncStatus('syncing');
+        const apiUrl = this.getApiUrl();
 
-      let hasSuccess = false;
+        let eventsRes: any = null;
+        let usulanRes: any = null;
+        let usersRes: any = null;
+        let perangkatRes: any = null;
+        let settingsRes: any = null;
+
+        // Try single-trip action=getAll first
+        try {
+          const allRes = await cachedGasGet(`${apiUrl}?action=getAll&_t=${Date.now()}`, { force: options?.force });
+          const allJson = await allRes.json();
+          if (allJson && allJson.success && Array.isArray(allJson.users)) {
+            eventsRes = {
+              success: true,
+              data: Array.isArray(allJson.events) ? allJson.events : [],
+              academicFolder: allJson.academicFolder,
+              settings: allJson.settings,
+            };
+            usulanRes = { success: true, data: Array.isArray(allJson.usulan) ? allJson.usulan : [] };
+            usersRes = { success: true, data: allJson.users };
+            perangkatRes = { success: true, data: Array.isArray(allJson.perangkat) ? allJson.perangkat : [] };
+            settingsRes = { success: true, data: allJson.settings || {} };
+
+            this.setReadCache(apiUrl, 'getEvents', eventsRes);
+            this.setReadCache(apiUrl, 'getUsulan', usulanRes);
+            this.setReadCache(apiUrl, 'getUsers', usersRes);
+            this.setReadCache(apiUrl, 'getPerangkat', perangkatRes);
+            this.setReadCache(apiUrl, 'getSettings', settingsRes);
+          }
+        } catch {
+          // Fall back to 5 parallel endpoint calls if legacy GAS or JSON parse fails
+        }
+
+        if (!eventsRes || !usulanRes || !usersRes || !perangkatRes || !settingsRes) {
+          [eventsRes, usulanRes, usersRes, perangkatRes, settingsRes] = await Promise.all([
+            this.fetchEvents(options),
+            this.fetchUsulan(options),
+            this.fetchUsers(options),
+            this.fetchPerangkat(options),
+            this.fetchSettings(options),
+          ]);
+        }
+
+        let hasSuccess = false;
 
       // Sync Settings from Sheet "settings" (or attached inside eventsRes)
       const settingsObj =
@@ -188,6 +250,18 @@ class GoogleSpreadsheetService {
           configUpdates.school_logo_url = String(s.school_logo_url).trim();
         }
         if (s.logo_folder_id) configUpdates.logo_folder_id = String(s.logo_folder_id).trim();
+        if (s.penilaian_spreadsheet_id && String(s.penilaian_spreadsheet_id).trim().length > 10) {
+          configUpdates.penilaian_spreadsheet_id = String(s.penilaian_spreadsheet_id).trim();
+        }
+        if (s.penilaian_apps_script_url && String(s.penilaian_apps_script_url).trim().startsWith('https://')) {
+          configUpdates.penilaian_apps_script_url = String(s.penilaian_apps_script_url).trim();
+        }
+        if (s.eflayer_spreadsheet_id && String(s.eflayer_spreadsheet_id).trim().length > 10) {
+          configUpdates.eflayer_spreadsheet_id = String(s.eflayer_spreadsheet_id).trim();
+        }
+        if (s.eflayer_apps_script_url && String(s.eflayer_apps_script_url).trim().startsWith('https://')) {
+          configUpdates.eflayer_apps_script_url = String(s.eflayer_apps_script_url).trim();
+        }
 
         if (Object.keys(configUpdates).length > 0) {
           dbService.updateConfig(configUpdates);
@@ -313,14 +387,22 @@ class GoogleSpreadsheetService {
           message: errorMsg,
         };
       }
-    } catch (err: any) {
-      const errTxt = err.message || String(err);
-      dbService.updateSyncStatus('error', errTxt);
-      return { success: false, message: 'Gagal terhubung: ' + errTxt };
-    }
+      } catch (err: any) {
+        const errTxt = err.message || String(err);
+        dbService.updateSyncStatus('error', errTxt);
+        return { success: false, message: 'Gagal terhubung: ' + errTxt };
+      } finally {
+        if (this.inFlightSyncAll === syncTask) {
+          this.inFlightSyncAll = null;
+        }
+      }
+    })();
+
+    this.inFlightSyncAll = syncTask;
+    return syncTask;
   }
 
-  // 4. Login via Google Spreadsheet (Sheet "user")
+  // 4. Login via Google Spreadsheet (Sheet "user" — uses shared cache first, retries once with force refresh on miss/mismatch)
   public async loginViaSpreadsheet(nip: string, password: string): Promise<{
     success: boolean;
     user?: User;
@@ -333,46 +415,61 @@ class GoogleSpreadsheetService {
       return { success: false, message: 'NIK / NIP dan Password wajib diisi!' };
     }
 
-    try {
-      // 1. Selalu ambil data terbaru secara live langsung dari Google Spreadsheet sheet "user"
-      const usersRes = await this.fetchUsers();
-      if (usersRes.success && Array.isArray(usersRes.data) && usersRes.data.length > 0) {
-        // Map dan simpan seluruh pengguna ke database lokal
-        const mappedUsers: User[] = usersRes.data
-          .filter((u: any) => u && (u.nama || u.name) && u.nip)
-          .map((u: any, i: number) => {
-            const rawNip = String(u.nip || '').trim();
-            const cleanUserNip = rawNip.replace(/^T-|^USR-/, '').trim();
-            const fullName = u.nama || u.name;
-            return {
-              id: cleanUserNip ? `USR-${cleanUserNip}` : `USR-${i + 1}`,
-              nip: cleanUserNip,
-              nama: fullName,
-              mapel: u.mapel || u.subject || 'Guru Mapel',
-              role: u.role || 'Guru',
-              password: u.password !== undefined && u.password !== null ? String(u.password).trim() : '',
-              avatar: fullName ? fullName.charAt(0).toUpperCase() : 'G',
-              nip_aliases: [cleanUserNip, rawNip, `T-${cleanUserNip}`, fullName]
-            };
-          });
-
-        dbService.replaceUsers(mappedUsers);
-
-        // Cari user yang cocok berdasarkan NIK/NIP atau alias
-        const target = cleanNip.toLowerCase();
-        const matched = mappedUsers.find((u) => {
-          const uNip = u.nip.toLowerCase().trim();
-          return (
-            uNip === target ||
-            (u.nip_aliases && u.nip_aliases.some((a) => a.toLowerCase().trim() === target))
-          );
+    const mapUsersFromRes = (rawList: any[]): User[] =>
+      rawList
+        .filter((u: any) => u && (u.nama || u.name) && u.nip)
+        .map((u: any, i: number) => {
+          const rawNip = String(u.nip || '').trim();
+          const cleanUserNip = rawNip.replace(/^T-|^USR-/, '').trim();
+          const fullName = u.nama || u.name;
+          return {
+            id: cleanUserNip ? `USR-${cleanUserNip}` : `USR-${i + 1}`,
+            nip: cleanUserNip,
+            nama: fullName,
+            mapel: u.mapel || u.subject || 'Guru Mapel',
+            role: u.role || 'Guru',
+            password: u.password !== undefined && u.password !== null ? String(u.password).trim() : '',
+            avatar: fullName ? fullName.charAt(0).toUpperCase() : 'G',
+            nip_aliases: [cleanUserNip, rawNip, `T-${cleanUserNip}`, fullName]
+          };
         });
+
+    const findMatchingUser = (usersList: User[]): User | undefined => {
+      const target = cleanNip.toLowerCase();
+      return usersList.find((u) => {
+        const uNip = u.nip.toLowerCase().trim();
+        return (
+          uNip === target ||
+          (u.nip_aliases && u.nip_aliases.some((a) => a.toLowerCase().trim() === target))
+        );
+      });
+    };
+
+    try {
+      let usersRes = await this.fetchUsers();
+      let mappedUsers: User[] =
+        usersRes.success && Array.isArray(usersRes.data) && usersRes.data.length > 0
+          ? mapUsersFromRes(usersRes.data)
+          : [];
+      let matched = mappedUsers.length > 0 ? findMatchingUser(mappedUsers) : undefined;
+
+      // Retry once live (bypassing cache) if user isn't found yet or password was just changed
+      if (!usersRes.success || !matched || String(matched.password || '').trim() !== cleanPass) {
+        const freshRes = await this.fetchUsers({ force: true });
+        if (freshRes.success && Array.isArray(freshRes.data) && freshRes.data.length > 0) {
+          usersRes = freshRes;
+          mappedUsers = mapUsersFromRes(freshRes.data);
+          matched = findMatchingUser(mappedUsers);
+        }
+      }
+
+      if (mappedUsers.length > 0) {
+        dbService.replaceUsers(mappedUsers);
 
         if (!matched) {
           return { success: false, message: 'NIK / NIP tidak terdaftar di database spreadsheet!' };
         }
 
-        // VERIFIKASI KETAT PASSWORD: Wajib sama persis dengan yang tersimpan di kolom Password database
         if (String(matched.password || '').trim() !== cleanPass) {
           return {
             success: false,
@@ -410,6 +507,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      if (data?.success) this.invalidateCache('getUsulan');
       return data;
     } catch (err: any) {
       console.warn('Apps script addUsulan failed:', err);
@@ -433,6 +531,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      if (data?.success) this.invalidateCache('getUsulan');
       return data;
     } catch (err: any) {
       return { success: false, message: 'Koneksi error: ' + (err.message || String(err)) };
@@ -455,6 +554,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      if (data?.success) this.invalidateCache('getEvents');
       return data;
     } catch (err: any) {
       return { success: false, message: 'Gagal mengunggah ke Drive: ' + (err.message || String(err)) };
@@ -477,6 +577,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      if (data?.success) this.invalidateCache('getEvents');
       return data;
     } catch (err: any) {
       return { success: false, message: 'Gagal menghapus file: ' + (err.message || String(err)) };
@@ -501,6 +602,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      if (data?.success) this.invalidateCache('getUsers');
       return data;
     } catch (err: any) {
       console.warn('addUserToSpreadsheet failed:', err);
@@ -526,6 +628,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      if (data?.success) this.invalidateCache('getUsers');
       return data;
     } catch (err: any) {
       console.warn('updateUserInSpreadsheet failed:', err);
@@ -545,6 +648,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      if (data?.success) this.invalidateCache('getUsers');
       return data;
     } catch (err: any) {
       console.warn('deleteUserFromSpreadsheet failed:', err);
@@ -583,6 +687,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      this.invalidateCache('getPerangkat');
       return data;
     } catch (err: any) {
       console.warn('uploadPerangkat failed:', err);
@@ -610,6 +715,7 @@ class GoogleSpreadsheetService {
         }),
       });
       const data = await res.json();
+      this.invalidateCache('getPerangkat');
       return data;
     } catch (err: any) {
       console.warn('deletePerangkat failed:', err);
@@ -646,6 +752,7 @@ class GoogleSpreadsheetService {
       });
       const data = await res.json();
       if (data && data.success) {
+        this.invalidateCache('getSettings');
         if (data.data) {
           dbService.updateConfig(data.data);
         }
@@ -690,6 +797,7 @@ class GoogleSpreadsheetService {
       });
       const data = await res.json();
       if (data && data.success && data.fileUrl) {
+        this.invalidateCache('getSettings');
         dbService.updateConfig({
           school_logo_url: data.fileUrl,
           logo_folder_id: folder_id

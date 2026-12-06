@@ -6,9 +6,26 @@ const AUTH_KEY = 'portal_guru_logged_user';
 
 type Listener = (db: AppDatabase) => void;
 
+export interface TeacherProgressSummary {
+  percentage: number;
+  filledSlots: number;
+  totalSlots: number;
+  breakdown: Record<DocumentType, number>;
+}
+
+interface NormalizedUploadRecordEntry {
+  rec: UploadRecord;
+  recTid: string;
+  cleanRecNip: string;
+  cleanFileName: string;
+  cleanRecName: string;
+}
+
 class FlexibleDatabaseService {
   private db: AppDatabase;
   private listeners: Set<Listener> = new Set();
+  private teacherProgressCache: Map<string, TeacherProgressSummary> = new Map();
+  private normalizedRecordsCache: NormalizedUploadRecordEntry[] | null = null;
 
   constructor() {
     this.db = this.loadFromStorage();
@@ -81,6 +98,11 @@ class FlexibleDatabaseService {
           const cleanViceNip = '03.18.10.49';
           const cleanHeadNip = '03.13.01.13';
 
+          const isBrokenLogoUrl = !parsed.config.school_logo_url || parsed.config.school_logo_url.includes('1mnkKRHv-bqHsof1Lz4qdJd-o');
+          if (isBrokenLogoUrl) {
+            needsResave = true;
+          }
+
           parsed.config = {
               ...initialConfig,
               ...parsed.config,
@@ -88,14 +110,16 @@ class FlexibleDatabaseService {
               foundation_name: (!parsed.config.foundation_name || parsed.config.foundation_name === 'Yayasan Pondok Duta')
                 ? 'Yayasan Perguruan Islam Pondok Duta'
                 : parsed.config.foundation_name,
-              headmaster: 'Abu Haripin, M.Pd',
-              headmaster_nip: cleanHeadNip,
-              headmaster_nik: cleanHeadNip,
-              vice_headmaster: 'Nilam Cahya, S.Pd',
-              vice_headmaster_nip: cleanViceNip,
-              vice_headmaster_nik: cleanViceNip,
-              vice_headmaster_title: 'Tim Kurikulum',
-              school_logo_url: parsed.config.school_logo_url || 'https://lh3.googleusercontent.com/d/1mnkKRHv-bqHsof1Lz4qdJd-o',
+              headmaster: isDummyHeadmaster ? 'Abu Haripin, M.Pd' : parsed.config.headmaster,
+              headmaster_nip: isInvalidHeadmasterNip ? cleanHeadNip : parsed.config.headmaster_nip,
+              headmaster_nik: isInvalidHeadmasterNip ? cleanHeadNip : (parsed.config.headmaster_nik || parsed.config.headmaster_nip),
+              vice_headmaster: isDummyVice ? 'Nilam Cahya, S.Pd' : parsed.config.vice_headmaster,
+              vice_headmaster_nip: isInvalidViceNip ? cleanViceNip : parsed.config.vice_headmaster_nip,
+              vice_headmaster_nik: isInvalidViceNip ? cleanViceNip : (parsed.config.vice_headmaster_nik || parsed.config.vice_headmaster_nip),
+              vice_headmaster_title: parsed.config.vice_headmaster_title || 'Tim Kurikulum',
+              school_logo_url: isBrokenLogoUrl
+                ? 'https://lh3.googleusercontent.com/d/1mnkKRHv-bgHsof1Lz4qdJcPwIg31MT9x'
+                : parsed.config.school_logo_url,
               logo_folder_id: parsed.config.logo_folder_id || '1tFn4GYU5d231gJgqXSphAAGlyueOkljJ',
               penilaian_spreadsheet_id: (!parsed.config.penilaian_spreadsheet_id || parsed.config.penilaian_spreadsheet_id === '1D84CHqZvo7DQyhZ90uCphJhcOjDQh7EKt4Psey3BqdY')
                 ? '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU'
@@ -136,6 +160,11 @@ class FlexibleDatabaseService {
                 needsResave = true;
               }
             });
+            const sanitizedKth = this.sanitizeKetidakhadiranList(parsed.ketidakhadiranList);
+            if (sanitizedKth.length !== parsed.ketidakhadiranList.length || sanitizedKth.some((k, idx) => k.id !== parsed.ketidakhadiranList[idx]?.id)) {
+              parsed.ketidakhadiranList = sanitizedKth;
+              needsResave = true;
+            }
           }
 
           // Strict user deduplication on load to prevent duplicate accounts (e.g., duplicate Abu Haripin)
@@ -191,10 +220,37 @@ class FlexibleDatabaseService {
     return JSON.parse(JSON.stringify(initialDatabase));
   }
 
+  private invalidateProgressCaches() {
+    this.teacherProgressCache.clear();
+    this.normalizedRecordsCache = null;
+  }
+
+  private getNormalizedUploadRecords(): NormalizedUploadRecordEntry[] {
+    if (this.normalizedRecordsCache) {
+      return this.normalizedRecordsCache;
+    }
+    this.normalizedRecordsCache = (this.db.uploadRecords || []).map((rec) => {
+      const recTid = (rec.teacher_id || '').trim();
+      return {
+        rec,
+        recTid,
+        cleanRecNip: recTid.replace(/^T-|^USR-/, '').trim(),
+        cleanFileName: rec.file_name ? rec.file_name.toLowerCase().replace(/[^a-z]/g, '') : '',
+        cleanRecName: rec.teacher_name ? rec.teacher_name.toLowerCase().replace(/[^a-z]/g, '') : '',
+      };
+    });
+    return this.normalizedRecordsCache;
+  }
+
   private saveToStorage() {
     try {
+      this.invalidateProgressCaches();
       this.db.lastUpdated = new Date().toISOString();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.db));
+      const safeForStorage: AppDatabase = {
+        ...this.db,
+        users: (this.db.users || []).map(({ password: _omit, ...rest }) => rest),
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(safeForStorage));
       this.notify();
     } catch (e) {
       console.error('Failed to save to localStorage', e);
@@ -230,7 +286,8 @@ class FlexibleDatabaseService {
 
   public setLoggedInUser(user: User | null) {
     if (user) {
-      localStorage.setItem(AUTH_KEY, JSON.stringify(user));
+      const { password: _omit, ...safeUser } = user;
+      localStorage.setItem(AUTH_KEY, JSON.stringify(safeUser));
     } else {
       localStorage.removeItem(AUTH_KEY);
     }
@@ -537,6 +594,78 @@ class FlexibleDatabaseService {
     );
   }
 
+  public getUploadRecordsGroupedBySlot(teacherId: string): Map<string, UploadRecord[]> {
+    const grouped = new Map<string, UploadRecord[]>();
+    const cleanId = (teacherId || '').replace(/^T-|^USR-/, '').trim();
+    const teacher = this.db.users.find(
+      (u) =>
+        u.id === teacherId ||
+        u.nip === teacherId ||
+        `T-${u.nip}` === teacherId ||
+        `USR-${u.nip}` === teacherId ||
+        (u.nip && u.nip.replace(/^T-|^USR-/, '').trim() === cleanId) ||
+        (u.nip_aliases && u.nip_aliases.some((a) => a.replace(/^T-|^USR-/, '').trim() === cleanId))
+    );
+
+    const teacherNip = teacher ? (teacher.nip || '').trim() : '';
+    const cleanTeacherNip = teacherNip.replace(/^T-|^USR-/, '').trim();
+    const cleanAliases = teacher?.nip_aliases
+      ? teacher.nip_aliases.map((alias) => ({
+          raw: alias,
+          clean: alias.replace(/^T-|^USR-/, '').trim(),
+        }))
+      : [];
+    const cleanTName = teacher?.nama ? teacher.nama.toLowerCase().replace(/[^a-z]/g, '') : '';
+
+    const normalized = this.getNormalizedUploadRecords();
+    for (let i = 0; i < normalized.length; i++) {
+      const { rec, recTid, cleanRecNip, cleanFileName, cleanRecName } = normalized[i];
+      let isMatch = false;
+
+      if (teacher) {
+        if (
+          recTid === teacher.id ||
+          recTid === teacherNip ||
+          recTid === `T-${cleanTeacherNip}` ||
+          (cleanRecNip && cleanTeacherNip && cleanRecNip === cleanTeacherNip)
+        ) {
+          isMatch = true;
+        } else if (cleanAliases.length > 0) {
+          for (let j = 0; j < cleanAliases.length; j++) {
+            const al = cleanAliases[j];
+            if (cleanRecNip === al.clean || recTid === al.raw || recTid === `T-${al.clean}`) {
+              isMatch = true;
+              break;
+            }
+          }
+        }
+        if (!isMatch && cleanTName.length >= 4) {
+          if (cleanFileName && (cleanFileName.includes(cleanTName) || cleanTName.includes(cleanFileName))) {
+            isMatch = true;
+          } else if (
+            cleanRecName.length >= 4 &&
+            (cleanTName.includes(cleanRecName) || cleanRecName.includes(cleanTName))
+          ) {
+            isMatch = true;
+          }
+        }
+      } else {
+        isMatch = recTid === teacherId || recTid === `T-${cleanId}`;
+      }
+
+      if (!isMatch) continue;
+      const key = `${rec.doc_type}|${rec.semester}|${rec.kelas}`;
+      let arr = grouped.get(key);
+      if (!arr) {
+        arr = [];
+        grouped.set(key, arr);
+      }
+      arr.push(rec);
+    }
+
+    return grouped;
+  }
+
   public addUploadRecord(record: Omit<UploadRecord, 'id' | 'uploaded_at'>): UploadRecord {
     const newRec: UploadRecord = {
       ...record,
@@ -562,12 +691,21 @@ class FlexibleDatabaseService {
     this.saveToStorage();
   }
 
-  public calculateTeacherProgress(teacherId: string) {
+  public calculateTeacherProgress(teacherId: string): TeacherProgressSummary {
+    const cacheKey = (teacherId || '').trim();
+    const cached = this.teacherProgressCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const docTypes: DocumentType[] = ['MODUL', 'CP', 'ATP', 'KKTP', 'PROTA', 'PROSEM'];
     const semesters: SemesterType[] = ['Semester 1', 'Semester 2'];
     const classes: GradeClass[] = ['Kelas 7', 'Kelas 8', 'Kelas 9'];
+    const docTypeSet = new Set<string>(docTypes);
+    const semesterSet = new Set<string>(semesters);
+    const classSet = new Set<string>(classes);
 
-    const cleanId = (teacherId || '').replace(/^T-|^USR-/, '').trim();
+    const cleanId = cacheKey.replace(/^T-|^USR-/, '').trim();
     const teacher = this.db.users.find(
       (u) =>
         u.id === teacherId ||
@@ -577,6 +715,64 @@ class FlexibleDatabaseService {
         (u.nip && u.nip.replace(/^T-|^USR-/, '').trim() === cleanId) ||
         (u.nip_aliases && u.nip_aliases.some((a) => a.replace(/^T-|^USR-/, '').trim() === cleanId))
     );
+
+    const teacherNip = teacher ? (teacher.nip || '').trim() : '';
+    const cleanTeacherNip = teacherNip.replace(/^T-|^USR-/, '').trim();
+    const cleanAliases = teacher?.nip_aliases
+      ? teacher.nip_aliases.map((alias) => ({
+          raw: alias,
+          clean: alias.replace(/^T-|^USR-/, '').trim(),
+        }))
+      : [];
+    const cleanTName = teacher?.nama ? teacher.nama.toLowerCase().replace(/[^a-z]/g, '') : '';
+
+    const filledSlotKeys = new Set<string>();
+    const normalizedRecords = this.getNormalizedUploadRecords();
+
+    for (let i = 0; i < normalizedRecords.length; i++) {
+      const entry = normalizedRecords[i];
+      const { rec, recTid, cleanRecNip, cleanFileName, cleanRecName } = entry;
+
+      if (!docTypeSet.has(rec.doc_type) || !semesterSet.has(rec.semester) || !classSet.has(rec.kelas)) {
+        continue;
+      }
+
+      let isMatch = false;
+      if (teacher) {
+        if (
+          recTid === teacher.id ||
+          recTid === teacherNip ||
+          recTid === `T-${cleanTeacherNip}` ||
+          (cleanRecNip && cleanTeacherNip && cleanRecNip === cleanTeacherNip)
+        ) {
+          isMatch = true;
+        } else if (cleanAliases.length > 0) {
+          for (let j = 0; j < cleanAliases.length; j++) {
+            const al = cleanAliases[j];
+            if (cleanRecNip === al.clean || recTid === al.raw || recTid === `T-${al.clean}`) {
+              isMatch = true;
+              break;
+            }
+          }
+        }
+        if (!isMatch && cleanTName.length >= 4) {
+          if (cleanFileName && (cleanFileName.includes(cleanTName) || cleanTName.includes(cleanFileName))) {
+            isMatch = true;
+          } else if (
+            cleanRecName.length >= 4 &&
+            (cleanTName.includes(cleanRecName) || cleanRecName.includes(cleanTName))
+          ) {
+            isMatch = true;
+          }
+        }
+      } else {
+        isMatch = recTid === teacherId || recTid === `T-${cleanId}`;
+      }
+
+      if (isMatch) {
+        filledSlotKeys.add(`${rec.doc_type}|${rec.semester}|${rec.kelas}`);
+      }
+    }
 
     const totalSlots = docTypes.length * semesters.length * classes.length; // 36 slots
     let filledSlots = 0;
@@ -590,34 +786,32 @@ class FlexibleDatabaseService {
       PROSEM: 0
     };
 
-    docTypes.forEach((doc) => {
+    for (let d = 0; d < docTypes.length; d++) {
+      const doc = docTypes[d];
       let docCount = 0;
-      semesters.forEach((sem) => {
-        classes.forEach((kls) => {
-          const count = this.db.uploadRecords.filter(
-            (r) =>
-              (teacher ? this.matchTeacherRecord(r, teacher) : (r.teacher_id === teacherId || r.teacher_id === `T-${cleanId}`)) &&
-              r.doc_type === doc &&
-              r.semester === sem &&
-              r.kelas === kls
-          ).length;
-          if (count > 0) {
+      for (let s = 0; s < semesters.length; s++) {
+        const sem = semesters[s];
+        for (let k = 0; k < classes.length; k++) {
+          if (filledSlotKeys.has(`${doc}|${sem}|${classes[k]}`)) {
             filledSlots++;
             docCount++;
           }
-        });
-      });
-      breakdown[doc] = docCount; // Max 6 per doctype
-    });
+        }
+      }
+      breakdown[doc] = docCount;
+    }
 
     const percentage = totalSlots > 0 ? Math.round((filledSlots / totalSlots) * 100) : 0;
 
-    return {
+    const result: TeacherProgressSummary = {
       percentage,
       filledSlots,
       totalSlots,
       breakdown
     };
+
+    this.teacherProgressCache.set(cacheKey, result);
+    return result;
   }
 
   public restoreInitialTeachers() {
@@ -712,8 +906,35 @@ class FlexibleDatabaseService {
     return list;
   }
 
+  private sanitizeKetidakhadiranList(list: KetidakhadiranItem[]): KetidakhadiranItem[] {
+    if (!Array.isArray(list)) return [];
+    const seenFingerprints = new Set<string>();
+    const seenIds = new Map<string, number>();
+    const result: KetidakhadiranItem[] = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item) continue;
+
+      const rawId = String(item.id || `KTH-ROW-${i + 1}`).trim();
+      const fingerprint = `${rawId}|${(item.nip || '').trim()}|${(item.tanggal_awal || '').trim()}|${(item.jenis || '').trim()}|${(item.keterangan || '').trim()}`;
+      if (seenFingerprints.has(fingerprint)) {
+        continue;
+      }
+      seenFingerprints.add(fingerprint);
+
+      const count = seenIds.get(rawId) || 0;
+      seenIds.set(rawId, count + 1);
+      const uniqueId = count === 0 ? rawId : `${rawId}-${count + 1}`;
+
+      result.push(uniqueId === item.id ? item : { ...item, id: uniqueId });
+    }
+
+    return result;
+  }
+
   public replaceKetidakhadiran(list: KetidakhadiranItem[]) {
-    this.db.ketidakhadiranList = list;
+    this.db.ketidakhadiranList = this.sanitizeKetidakhadiranList(list);
     this.saveToStorage();
   }
 

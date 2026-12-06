@@ -499,7 +499,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7);
       doc.setTextColor(100, 116, 139);
-      doc.text(`NIP: ${config.headmaster_nip || '03.18.10.49'}`, colRight, signY + 21, { align: 'center' });
+      doc.text(`NIP: ${config.headmaster_nip || '03.13.01.13'}`, colRight, signY + 21, { align: 'center' });
 
       const safeName = (selectedTeacher.nama || 'Guru').replace(/[^a-zA-Z0-9]/g, '_');
       const safeYear = (academicYear || '2026_2027').replace(/[^a-zA-Z0-9]/g, '_');
@@ -920,7 +920,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                 {config.headmaster || 'Abu Haripin, M.Pd'}
               </p>
               <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                NIP: {config.headmaster_nip || '03.18.10.49'}
+                NIP: {config.headmaster_nip || '03.13.01.13'}
               </p>
             </div>
           </div>

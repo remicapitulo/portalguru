@@ -33,26 +33,58 @@ import {
   Sparkles,
   QrCode,
   Share2,
-  Globe
+  Globe,
+  Settings,
+  Award,
+  AlertCircle
 } from 'lucide-react';
 import { AppDatabase, SchoolConfig } from '../types';
 import { dbService } from '../db/storage';
 import { spreadsheetService } from '../db/spreadsheetService';
+import {
+  penilaianService,
+  PENILAIAN_SPREADSHEET_ID,
+  DEFAULT_PENILAIAN_APPS_SCRIPT_URL,
+  GAS_SCRIPT_CODE
+} from '../db/penilaianService';
+import {
+  eflyerService,
+  EFLAYER_SPREADSHEET_ID,
+  DEFAULT_EFLAYER_APPS_SCRIPT_URL,
+  EFLAYER_DRIVE_PARENT_FOLDER_ID,
+  RECOMMENDED_APPS_SCRIPT_CODE
+} from '../db/eflayerService';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+
+export type SettingsSectionType = 'pimpinan' | 'spreadsheet' | 'code' | 'install' | 'penilaian' | 'eflayer';
 
 interface DatabaseManagerViewProps {
   db: AppDatabase;
   config: SchoolConfig;
   onOpenReportPrint?: () => void;
+  initialSection?: SettingsSectionType;
+  onSectionChange?: (section: SettingsSectionType) => void;
 }
 
 export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
   db,
   config,
   onOpenReportPrint,
+  initialSection,
+  onSectionChange,
 }) => {
-  // Navigation tab state inside database manager (berdampingan: pimpinan, spreadsheet, code, install)
-  const [activeSection, setActiveSection] = useState<'pimpinan' | 'spreadsheet' | 'code' | 'install'>('pimpinan');
+  // Navigation tab state inside Pengaturan (2 kelompok terpisah: Portal Guru & Penilaian Kinerja)
+  const [activeSection, setActiveSection] = useState<SettingsSectionType>(initialSection || 'pimpinan');
+
+  useEffect(() => {
+    if (initialSection) {
+      setActiveSection(initialSection);
+    }
+  }, [initialSection]);
+
+  useEffect(() => {
+    onSectionChange?.(activeSection);
+  }, [activeSection, onSectionChange]);
 
   // PWA Install hook for interactive installation inside Database Manager
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -95,11 +127,35 @@ export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
     config.drive_folder_perangkat_id || '1sgMfoLIvjrjRbBO6__inK2ZQ4d7XrJcp'
   );
   const [penilaianSpreadsheetId, setPenilaianSpreadsheetId] = useState(
-    config.penilaian_spreadsheet_id || '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU'
+    config.penilaian_spreadsheet_id || PENILAIAN_SPREADSHEET_ID
   );
   const [penilaianAppsScriptUrl, setPenilaianAppsScriptUrl] = useState(
-    config.penilaian_apps_script_url || 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec'
+    config.penilaian_apps_script_url || DEFAULT_PENILAIAN_APPS_SCRIPT_URL
   );
+  const [eflayerSpreadsheetId, setEflayerSpreadsheetId] = useState(
+    config.eflayer_spreadsheet_id || EFLAYER_SPREADSHEET_ID
+  );
+  const [eflayerAppsScriptUrl, setEflayerAppsScriptUrl] = useState(
+    config.eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL
+  );
+
+  // Penilaian Kinerja GAS & Spreadsheet dedicated state
+  const [savingPenilaian, setSavingPenilaian] = useState(false);
+  const [penilaianSavedMsg, setPenilaianSavedMsg] = useState<string | null>(null);
+  const [testingPenilaianApi, setTestingPenilaianApi] = useState(false);
+  const [penilaianTestResult, setPenilaianTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [initializingPenilaianSheets, setInitializingPenilaianSheets] = useState(false);
+  const [initPenilaianSheetsResult, setInitPenilaianSheetsResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [syncingPenilaian, setSyncingPenilaian] = useState(false);
+  const [copiedPenilaianScript, setCopiedPenilaianScript] = useState(false);
+
+  // Update Eflayer GAS & Spreadsheet dedicated state
+  const [savingEflayer, setSavingEflayer] = useState(false);
+  const [eflayerSavedMsg, setEflayerSavedMsg] = useState<string | null>(null);
+  const [testingEflayerApi, setTestingEflayerApi] = useState(false);
+  const [eflayerTestResult, setEflayerTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [syncingEflayer, setSyncingEflayer] = useState(false);
+  const [copiedEflayerScript, setCopiedEflayerScript] = useState(false);
   
   const [configSaved, setConfigSaved] = useState(false);
   const [identitySaved, setIdentitySaved] = useState(false);
@@ -137,8 +193,10 @@ export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
     setLogoFolderId(config.logo_folder_id || '1tFn4GYU5d231gJgqXSphAAGlyueOkljJ');
     setDriveFolderId(config.drive_folder_id || '1iW9MXmYQDE7hGZOM8z0JJpQ_QQGcenwS');
     setDriveFolderPerangkatId(config.drive_folder_perangkat_id || '1sgMfoLIvjrjRbBO6__inK2ZQ4d7XrJcp');
-    setPenilaianSpreadsheetId(config.penilaian_spreadsheet_id || '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU');
-    setPenilaianAppsScriptUrl(config.penilaian_apps_script_url || 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec');
+    setPenilaianSpreadsheetId(config.penilaian_spreadsheet_id || PENILAIAN_SPREADSHEET_ID);
+    setPenilaianAppsScriptUrl(config.penilaian_apps_script_url || DEFAULT_PENILAIAN_APPS_SCRIPT_URL);
+    setEflayerSpreadsheetId(config.eflayer_spreadsheet_id || EFLAYER_SPREADSHEET_ID);
+    setEflayerAppsScriptUrl(config.eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL);
   }, [config]);
 
   // Helper to normalize Google Drive image links so they work universally in <img> and PDF
@@ -268,18 +326,20 @@ export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
       npsn: npsn.trim() || '20276180',
       school_address: schoolAddress.trim(),
       headmaster: headmaster.trim() || 'Abu Haripin, M.Pd',
-      headmaster_nip: headmasterNip.trim() || '03.18.10.49',
-      headmaster_nik: headmasterNip.trim() || '03.18.10.49',
+      headmaster_nip: headmasterNip.trim() || '03.13.01.13',
+      headmaster_nik: headmasterNip.trim() || '03.13.01.13',
       vice_headmaster: viceHeadmaster.trim() || 'Nilam Cahya, S.Pd',
-      vice_headmaster_nip: viceHeadmasterNip.trim() || '02.20.09.112',
-      vice_headmaster_nik: viceHeadmasterNip.trim() || '02.20.09.112',
+      vice_headmaster_nip: viceHeadmasterNip.trim() || '03.18.10.49',
+      vice_headmaster_nik: viceHeadmasterNip.trim() || '03.18.10.49',
       vice_headmaster_title: viceHeadmasterTitle.trim() || 'Tim Kurikulum',
       school_logo_url: schoolLogoUrl.trim(),
       logo_folder_id: logoFolderId.trim() || '1tFn4GYU5d231gJgqXSphAAGlyueOkljJ',
       drive_folder_id: driveFolderId.trim(),
       drive_folder_perangkat_id: driveFolderPerangkatId.trim(),
-      penilaian_spreadsheet_id: penilaianSpreadsheetId.trim() || '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU',
-      penilaian_apps_script_url: penilaianAppsScriptUrl.trim() || 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec'
+      penilaian_spreadsheet_id: penilaianSpreadsheetId.trim() || PENILAIAN_SPREADSHEET_ID,
+      penilaian_apps_script_url: penilaianAppsScriptUrl.trim() || DEFAULT_PENILAIAN_APPS_SCRIPT_URL,
+      eflayer_spreadsheet_id: eflayerSpreadsheetId.trim() || EFLAYER_SPREADSHEET_ID,
+      eflayer_apps_script_url: eflayerAppsScriptUrl.trim() || DEFAULT_EFLAYER_APPS_SCRIPT_URL
     };
 
     // 1. Update local database immediately
@@ -349,6 +409,146 @@ export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
     setIsSyncing(false);
     setSyncFeedback({ success: result.success, msg: result.message });
     setTimeout(() => setSyncFeedback(null), 5000);
+  };
+
+  // Penilaian Kinerja GAS & Spreadsheet dedicated handlers
+  const handleSavePenilaianSettings = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSavingPenilaian(true);
+    setPenilaianSavedMsg(null);
+    try {
+      const cleanSheetId = penilaianSpreadsheetId.trim() || PENILAIAN_SPREADSHEET_ID;
+      const cleanGasUrl = penilaianAppsScriptUrl.trim() || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+      const payload = {
+        penilaian_spreadsheet_id: cleanSheetId,
+        penilaian_apps_script_url: cleanGasUrl,
+      };
+      dbService.updateConfig(payload);
+      await spreadsheetService.saveSettings(payload).catch(() => null);
+      setPenilaianSavedMsg('Pengaturan Web API GAS & Spreadsheet Penilaian Kinerja berhasil disimpan.');
+      setTimeout(() => setPenilaianSavedMsg(null), 5000);
+    } catch (err: any) {
+      setPenilaianSavedMsg('Gagal menyimpan pengaturan: ' + (err?.message || String(err)));
+    } finally {
+      setSavingPenilaian(false);
+    }
+  };
+
+  const handleTestPenilaianConnection = async () => {
+    setTestingPenilaianApi(true);
+    setPenilaianTestResult(null);
+    try {
+      const targetUrl = penilaianAppsScriptUrl.trim() || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+      const res = await penilaianService.testConnection(targetUrl);
+      setPenilaianTestResult(res);
+    } catch (err: any) {
+      setPenilaianTestResult({ success: false, message: err?.message || 'Gagal menguji koneksi Web API GAS.' });
+    } finally {
+      setTestingPenilaianApi(false);
+    }
+  };
+
+  const handleInitPenilaianSheets = async () => {
+    setInitializingPenilaianSheets(true);
+    setInitPenilaianSheetsResult(null);
+    try {
+      const targetUrl = penilaianAppsScriptUrl.trim() || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+      const res = await penilaianService.initSheetsInGAS(targetUrl);
+      setInitPenilaianSheetsResult(res);
+    } catch (err: any) {
+      setInitPenilaianSheetsResult({ success: false, message: err?.message || 'Gagal menginisialisasi sheet.' });
+    } finally {
+      setInitializingPenilaianSheets(false);
+    }
+  };
+
+  const handleSyncPenilaianNow = async () => {
+    setSyncingPenilaian(true);
+    setSyncFeedback(null);
+    try {
+      const targetUrl = penilaianAppsScriptUrl.trim() || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+      const res = await penilaianService.syncFromGAS(targetUrl);
+      setSyncFeedback({
+        success: res.success,
+        msg: res.success
+          ? `Sinkronisasi Penilaian Kinerja berhasil (${res.count} data terbaru dimuat dari spreadsheet).`
+          : `Sinkronisasi Penilaian Kinerja gagal: ${res.error || 'Periksa URL Web API GAS Penilaian.'}`
+      });
+    } catch (err: any) {
+      setSyncFeedback({ success: false, msg: err?.message || 'Gagal menyinkronkan data penilaian.' });
+    } finally {
+      setSyncingPenilaian(false);
+      setTimeout(() => setSyncFeedback(null), 5000);
+    }
+  };
+
+  const handleCopyPenilaianScript = () => {
+    navigator.clipboard.writeText(GAS_SCRIPT_CODE);
+    setCopiedPenilaianScript(true);
+    setTimeout(() => setCopiedPenilaianScript(false), 3000);
+  };
+
+  // Update Eflayer GAS & Spreadsheet dedicated handlers
+  const handleSaveEflayerSettings = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSavingEflayer(true);
+    setEflayerSavedMsg(null);
+    try {
+      const cleanSheetId = eflayerSpreadsheetId.trim() || EFLAYER_SPREADSHEET_ID;
+      const cleanGasUrl = eflayerAppsScriptUrl.trim() || DEFAULT_EFLAYER_APPS_SCRIPT_URL;
+      const payload = {
+        eflayer_spreadsheet_id: cleanSheetId,
+        eflayer_apps_script_url: cleanGasUrl,
+      };
+      dbService.updateConfig(payload);
+      eflyerService.invalidateCache(cleanGasUrl, cleanSheetId);
+      await spreadsheetService.saveSettings(payload).catch(() => null);
+      setEflayerSavedMsg('Pengaturan Web API GAS & Spreadsheet Update Eflayer berhasil disimpan.');
+      setTimeout(() => setEflayerSavedMsg(null), 5000);
+    } catch (err: any) {
+      setEflayerSavedMsg('Gagal menyimpan pengaturan: ' + (err?.message || String(err)));
+    } finally {
+      setSavingEflayer(false);
+    }
+  };
+
+  const handleTestEflayerConnection = async () => {
+    setTestingEflayerApi(true);
+    setEflayerTestResult(null);
+    try {
+      const targetUrl = eflayerAppsScriptUrl.trim() || DEFAULT_EFLAYER_APPS_SCRIPT_URL;
+      const res = await eflyerService.testConnection(targetUrl);
+      setEflayerTestResult(res);
+    } catch (err: any) {
+      setEflayerTestResult({ success: false, message: err?.message || 'Gagal menguji koneksi Web API GAS Eflayer.' });
+    } finally {
+      setTestingEflayerApi(false);
+    }
+  };
+
+  const handleSyncEflayerNow = async () => {
+    setSyncingEflayer(true);
+    setSyncFeedback(null);
+    try {
+      const res = await eflyerService.fetchSpreadsheetReports({ force: true });
+      setSyncFeedback({
+        success: res.success,
+        msg: res.success
+          ? `Sinkronisasi Update Eflayer berhasil (${res.data.length} laporan terbaru dimuat dari spreadsheet).`
+          : `Sinkronisasi Update Eflayer gagal: ${res.message || 'Periksa URL Web API GAS Eflayer.'}`
+      });
+    } catch (err: any) {
+      setSyncFeedback({ success: false, msg: err?.message || 'Gagal menyinkronkan data Update Eflayer.' });
+    } finally {
+      setSyncingEflayer(false);
+      setTimeout(() => setSyncFeedback(null), 5000);
+    }
+  };
+
+  const handleCopyEflayerScript = () => {
+    navigator.clipboard.writeText(RECOMMENDED_APPS_SCRIPT_CODE);
+    setCopiedEflayerScript(true);
+    setTimeout(() => setCopiedEflayerScript(false), 3000);
   };
 
   const codeGsSnippet = `// =====================================================================
@@ -988,6 +1188,18 @@ function doGet(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
+    if (action === "getAll" || action === "syncAll") {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        events: getEventsData(),
+        academicFolder: getActiveFolderMetadata(),
+        settings: getSettingsFromSheet(),
+        users: getUsersFromSheet(),
+        perangkat: getUploadRecords(),
+        usulan: getUsulanData()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     // Default action: getEvents (juga menyertakan data settings agar tersinkron otomatis)
     return ContentService.createTextOutput(JSON.stringify({
       success: true,
@@ -1004,6 +1216,8 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
   try {
     let requestData = e.postData && e.postData.contents ? JSON.parse(e.postData.contents) : e.parameter;
     const action = requestData.action;
@@ -1034,6 +1248,8 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ success: false, message: err.toString() })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -1090,11 +1306,11 @@ function getSettingsFromSheet() {
       school_address: "${schoolAddress.trim() || 'Jl. Duta Plaza No. 1, Cimanggis, Depok, Jawa Barat'}",
       academic_year: "${academicYear.trim() || '2026/2027'}",
       headmaster: "${headmaster.trim() || 'Abu Haripin, M.Pd'}",
-      headmaster_nip: "${headmasterNip.trim() || '03.18.10.49'}",
-      headmaster_nik: "${headmasterNip.trim() || '03.18.10.49'}",
+      headmaster_nip: "${headmasterNip.trim() || '03.13.01.13'}",
+      headmaster_nik: "${headmasterNip.trim() || '03.13.01.13'}",
       vice_headmaster: "${viceHeadmaster.trim() || 'Nilam Cahya, S.Pd'}",
-      vice_headmaster_nip: "${viceHeadmasterNip.trim() || '02.20.09.112'}",
-      vice_headmaster_nik: "${viceHeadmasterNip.trim() || '02.20.09.112'}",
+      vice_headmaster_nip: "${viceHeadmasterNip.trim() || '03.18.10.49'}",
+      vice_headmaster_nik: "${viceHeadmasterNip.trim() || '03.18.10.49'}",
       vice_headmaster_title: "${viceHeadmasterTitle.trim() || 'Tim Kurikulum'}",
       school_logo_url: "${schoolLogoUrl.trim() || ''}",
       logo_folder_id: "${logoFolderId.trim() || '1tFn4GYU5d231gJgqXSphAAGlyueOkljJ'}"
@@ -1160,11 +1376,11 @@ function getSettingsFromSheet() {
     return {
       school_name: "SMPIT Pondok Duta",
       headmaster: "Abu Haripin, M.Pd",
-      headmaster_nip: "03.18.10.49",
-      headmaster_nik: "03.18.10.49",
+      headmaster_nip: "03.13.01.13",
+      headmaster_nik: "03.13.01.13",
       vice_headmaster: "Nilam Cahya, S.Pd",
-      vice_headmaster_nip: "02.20.09.112",
-      vice_headmaster_nik: "02.20.09.112",
+      vice_headmaster_nip: "03.18.10.49",
+      vice_headmaster_nik: "03.18.10.49",
       vice_headmaster_title: "Tim Kurikulum",
       logo_folder_id: "1tFn4GYU5d231gJgqXSphAAGlyueOkljJ"
     };
@@ -1391,112 +1607,237 @@ function deleteUsulanFromSheet(rowIndex) {
   };
 
   const spreadsheetEditUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+  const penilaianSpreadsheetEditUrl = `https://docs.google.com/spreadsheets/d/${penilaianSpreadsheetId || PENILAIAN_SPREADSHEET_ID}/edit`;
+  const eflayerSpreadsheetEditUrl = `https://docs.google.com/spreadsheets/d/${eflayerSpreadsheetId || EFLAYER_SPREADSHEET_ID}/edit`;
+  const eflayerDriveParentUrl = `https://drive.google.com/drive/folders/${EFLAYER_DRIVE_PARENT_FOLDER_ID}`;
+
+  const isPenilaianSection = activeSection === 'penilaian';
+  const isEflayerSection = activeSection === 'eflayer';
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto pb-12">
-      {/* Top Banner: Spreadsheet Connection Status */}
-      <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold text-emerald-600 mb-1">
-            <FileSpreadsheet className="w-4 h-4" />
-            <span>PUSAT DATABASE GOOGLE SPREADSHEET</span>
+    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {/* Top Banner: Unified Pengaturan Header */}
+      <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-linear-to-r from-emerald-800 via-emerald-950 to-slate-950 text-white p-5 sm:p-7 shadow-xl border border-emerald-700/40">
+        <div className="absolute -right-16 -top-16 w-80 h-80 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute right-1/3 -bottom-16 w-72 h-72 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
+
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+              <Settings className="w-4 h-4 shrink-0" />
+              <span>Pengaturan Sistem</span>
+              <span aria-hidden="true">·</span>
+              <span>3 Database Terorganisir</span>
+            </div>
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
+              Pengaturan Portal &amp; Integrasi Database
+            </h1>
+            <p className="text-xs sm:text-sm text-emerald-100/85 max-w-2xl leading-relaxed">
+              Kelola 3 pengaturan database secara terorganisir: Website Portal, Penilaian Kinerja, dan Update Eflayer dalam satu tempat.
+            </p>
           </div>
-          <h1 className="text-xl lg:text-2xl font-black text-slate-900">
-            Database Spreadsheet & Sinkronisasi
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Kelola data langsung lewat Google Sheets dan tarik pembaruan secara instan ke portal guru
-          </p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <a
-            href={spreadsheetEditUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs flex items-center gap-2 shadow-xs transition"
-          >
-            <ExternalLink className="w-4 h-4" />
-            <span>Buka Google Sheets</span>
-          </a>
-
-          <button
-            onClick={handleSyncNow}
-            disabled={isSyncing}
-            className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 text-white font-bold text-xs flex items-center gap-2 shadow-xs transition"
-          >
-            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronisasi Sekarang'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {isPenilaianSection ? (
+              <>
+                <a
+                  href={penilaianSpreadsheetEditUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+                  <span>Buka Sheet Penilaian</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleSyncPenilaianNow}
+                  disabled={syncingPenilaian}
+                  className="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 disabled:bg-slate-200 text-emerald-950 font-bold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 shadow-sm transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-700 shrink-0 ${syncingPenilaian ? 'animate-spin' : ''}`} />
+                  <span>{syncingPenilaian ? 'Menyinkronkan...' : 'Sinkronkan Penilaian'}</span>
+                </button>
+              </>
+            ) : isEflayerSection ? (
+              <>
+                <a
+                  href={eflayerSpreadsheetEditUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-fuchsia-300 shrink-0" />
+                  <span>Buka Sheet Eflayer</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleSyncEflayerNow}
+                  disabled={syncingEflayer}
+                  className="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 disabled:bg-slate-200 text-emerald-950 font-bold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 shadow-sm transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-700 shrink-0 ${syncingEflayer ? 'animate-spin' : ''}`} />
+                  <span>{syncingEflayer ? 'Menyinkronkan...' : 'Sinkronkan Eflayer'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <a
+                  href={spreadsheetEditUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span>Buka Sheet Portal</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleSyncNow}
+                  disabled={isSyncing}
+                  className="px-4 py-2.5 rounded-xl bg-white hover:bg-emerald-50 disabled:bg-slate-200 text-emerald-950 font-bold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 shadow-sm transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-emerald-700 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
+                  <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronisasi Portal'}</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      </section>
 
       {syncFeedback && (
         <div
-          className={`p-4 rounded-2xl text-xs font-bold flex items-center gap-2 animate-in fade-in ${
+          className={`p-4 rounded-2xl text-xs font-semibold flex items-center gap-2.5 animate-in fade-in ${
             syncFeedback.success
               ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
               : 'bg-rose-50 text-rose-800 border border-rose-200'
           }`}
         >
-          <CheckCircle className="w-4 h-4 shrink-0" />
+          {syncFeedback.success ? (
+            <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          )}
           <span>{syncFeedback.msg}</span>
         </div>
       )}
 
-      {/* NAVIGATION TABS / SWITCHER */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-200/80 rounded-2xl border border-slate-300/80 w-fit">
-        <button
-          type="button"
-          onClick={() => setActiveSection('pimpinan')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
-            activeSection === 'pimpinan'
-              ? 'bg-white text-indigo-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <UserCheck className="w-4 h-4 text-indigo-600" />
-          <span>Profil Pimpinan & Logo Sekolah (Sinkron Laporan)</span>
-        </button>
+      {/* 3 ORGANIZED DATABASE SETTINGS GROUPS: WEBSITE PORTAL, PENILAIAN KINERJA, UPDATE EFLAYER */}
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        {/* Group 1: Website Portal */}
+        <div className="space-y-2.5 pb-4 border-b border-slate-200">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-bold text-blue-900">1. Website Portal</span>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="text-slate-500">Profil Kop Laporan, Spreadsheet Utama, Drive, &amp; PWA</span>
+          </div>
 
-        <button
-          type="button"
-          onClick={() => setActiveSection('spreadsheet')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
-            activeSection === 'spreadsheet'
-              ? 'bg-white text-blue-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Sliders className="w-4 h-4 text-blue-600" />
-          <span>Pengaturan Spreadsheet & Drive</span>
-        </button>
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setActiveSection('pimpinan')}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-semibold text-xs whitespace-nowrap shrink-0 transition cursor-pointer ${
+                activeSection === 'pimpinan'
+                  ? 'bg-white text-indigo-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span>Profil Pimpinan &amp; Logo</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveSection('code')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
-            activeSection === 'code'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Code2 className="w-4 h-4 text-emerald-600" />
-          <span>Skrip Code.gs Backend</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('spreadsheet')}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-semibold text-xs whitespace-nowrap shrink-0 transition cursor-pointer ${
+                activeSection === 'spreadsheet'
+                  ? 'bg-white text-blue-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>Spreadsheet &amp; Drive Portal</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveSection('install')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
-            activeSection === 'install'
-              ? 'bg-white text-indigo-900 shadow-xs'
-              : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Download className="w-4 h-4 text-purple-600" />
-          <span>Instalasi Chrome (PWA)</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('code')}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-semibold text-xs whitespace-nowrap shrink-0 transition cursor-pointer ${
+                activeSection === 'code'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>Skrip Code.gs Portal</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSection('install')}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-semibold text-xs whitespace-nowrap shrink-0 transition cursor-pointer ${
+                activeSection === 'install'
+                  ? 'bg-white text-indigo-900 shadow-xs border border-slate-200/80'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>Instalasi Chrome (PWA)</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Group 2 & Group 3 side-by-side */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-0 md:divide-x md:divide-slate-200">
+          {/* Group 2: Penilaian Kinerja */}
+          <div className="md:pr-5 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-bold text-purple-900">2. Penilaian Kinerja</span>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <span className="text-slate-500">Database &amp; Web API GAS Penilaian</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-purple-50/80 rounded-xl border border-purple-100">
+              <button
+                type="button"
+                onClick={() => setActiveSection('penilaian')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-semibold text-xs whitespace-nowrap shrink-0 transition cursor-pointer w-full sm:w-auto justify-center sm:justify-start ${
+                  activeSection === 'penilaian'
+                    ? 'bg-white text-purple-900 shadow-xs border border-purple-200'
+                    : 'text-purple-800 hover:bg-white/70'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                <span>GAS &amp; Spreadsheet Penilaian</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Group 3: Update Eflayer */}
+          <div className="md:pl-5 space-y-2.5 pt-3 md:pt-0 border-t md:border-t-0 border-slate-200">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-bold text-fuchsia-900">3. Update Eflayer</span>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <span className="text-slate-500">Database, Drive Bukti, &amp; Web API GAS Eflayer</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-fuchsia-50/80 rounded-xl border border-fuchsia-100">
+              <button
+                type="button"
+                onClick={() => setActiveSection('eflayer')}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg font-semibold text-xs whitespace-nowrap shrink-0 transition cursor-pointer w-full sm:w-auto justify-center sm:justify-start ${
+                  activeSection === 'eflayer'
+                    ? 'bg-white text-fuchsia-900 shadow-xs border border-fuchsia-200'
+                    : 'text-fuchsia-800 hover:bg-white/70'
+                }`}
+              >
+                <Share2 className="w-3.5 h-3.5 text-fuchsia-600 shrink-0" />
+                <span>GAS &amp; Spreadsheet Update Eflayer</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* TAB 1: PROFIL PIMPINAN, LOGO SEKOLAH & PENANDATANGAN LAPORAN (REVISI UTAMA) */}
@@ -1701,7 +2042,7 @@ function deleteUsulanFromSheet(rowIndex) {
                       type="text"
                       value={headmasterNip}
                       onChange={(e) => setHeadmasterNip(e.target.value)}
-                      placeholder="03.18.10.49"
+                      placeholder="03.13.01.13"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:border-blue-600 outline-none"
                     />
                     <span className="text-[10px] text-slate-500 mt-1 block">
@@ -1746,7 +2087,7 @@ function deleteUsulanFromSheet(rowIndex) {
                       type="text"
                       value={viceHeadmasterNip}
                       onChange={(e) => setViceHeadmasterNip(e.target.value)}
-                      placeholder="02.20.09.112"
+                      placeholder="03.18.10.49"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:border-indigo-600 outline-none"
                     />
                   </div>
@@ -1958,35 +2299,14 @@ function deleteUsulanFromSheet(rowIndex) {
                   Menyimpan otomatis profil pimpinan, penandatangan, dan tautan logo Google Drive.
                 </p>
               </div>
-
-              <div className="p-3.5 rounded-2xl bg-purple-50/80 border border-purple-200/90 space-y-1 md:col-span-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-purple-900 block">Database Penilaian Kinerja &amp; Ketidakhadiran (Spreadsheet Terpisah)</span>
-                  <a
-                    href="https://docs.google.com/spreadsheets/d/1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU/edit"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[10px] text-purple-700 hover:text-purple-900 font-bold underline inline-flex items-center gap-1"
-                  >
-                    <span>Buka Spreadsheet Penilaian</span>
-                    <ExternalLink className="w-2.5 h-2.5" />
-                  </a>
-                </div>
-                <p className="text-[11px] text-slate-600 leading-relaxed font-mono">
-                  Spreadsheet ID: 1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU • Sheet: Penilaian_Antar_Rekan, Supervisi, Absensi_Disiplin, Kegiatan_Yayasan, Rapor_Diktendik, Ketidakhadiran.
-                </p>
-                <p className="text-[10px] text-purple-700 font-medium mt-0.5">
-                  Dipisahkan dari database utama agar lalu lintas berkas perangkat pembelajaran tetap ringan dan performa pencatatan selalu prima.
-                </p>
-              </div>
             </div>
           </div>
 
-          {/* Form Pengaturan Spreadsheet & Drive */}
+          {/* Form Pengaturan Spreadsheet & Drive Portal Guru */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200/80 shadow-xs space-y-4">
             <h3 className="font-black text-slate-900 text-sm flex items-center gap-2">
               <Sliders className="w-4 h-4 text-blue-600" />
-              <span>Pengaturan URL &amp; ID Spreadsheet</span>
+              <span>Spreadsheet &amp; Drive Portal Guru</span>
             </h3>
 
             <form onSubmit={handleSaveAllConfig} className="space-y-3 text-xs">
@@ -2094,58 +2414,6 @@ function deleteUsulanFromSheet(rowIndex) {
                   placeholder="1sgMfoLIvjrjRbBO6__inK2ZQ4d7XrJcp"
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-200 font-mono text-[11px] focus:border-blue-600 outline-none"
                 />
-              </div>
-
-              {/* SECTION: PENILAIAN ANTAR REKAN */}
-              <div className="pt-3 border-t border-slate-100 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-purple-900 text-[11px] uppercase tracking-wider block">
-                    Penilaian Antar Rekan (API &amp; Spreadsheet)
-                  </span>
-                  <span className="text-[10px] font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
-                    Menu Khusus
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Web App URL Google Apps Script (Penilaian Antar Rekan)
-                  </label>
-                  <input
-                    type="url"
-                    value={penilaianAppsScriptUrl}
-                    onChange={(e) => setPenilaianAppsScriptUrl(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/AKfycbwNy.../exec"
-                    className="w-full px-3.5 py-2 rounded-xl border border-purple-200 bg-purple-50/30 font-mono text-[11px] focus:border-purple-600 outline-none"
-                  />
-                  <span className="text-[10px] text-purple-700 mt-0.5 block">
-                    Alamat web API GAS aktif untuk pengiriman &amp; sinkronisasi form evaluasi rekan sejawat.
-                  </span>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="font-bold text-slate-700">
-                      ID Google Spreadsheet (Penilaian Antar Rekan)
-                    </label>
-                    <a
-                      href={`https://docs.google.com/spreadsheets/d/${penilaianSpreadsheetId || '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU'}/edit`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[10px] text-purple-700 hover:underline flex items-center gap-1 font-semibold"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      Buka Sheet Penilaian
-                    </a>
-                  </div>
-                  <input
-                    type="text"
-                    value={penilaianSpreadsheetId}
-                    onChange={(e) => setPenilaianSpreadsheetId(e.target.value)}
-                    placeholder="1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 font-mono text-[11px] focus:border-purple-600 outline-none"
-                  />
-                </div>
               </div>
 
               <div className="pt-2 flex items-center justify-between">
@@ -2701,6 +2969,479 @@ function deleteUsulanFromSheet(rowIndex) {
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: PENGATURAN PENILAIAN KINERJA (GAS & SPREADSHEET TERPISAH) */}
+      {activeSection === 'penilaian' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Form Konfigurasi GAS & Spreadsheet Penilaian */}
+            <div className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
+              <div className="flex items-start gap-3 pb-4 border-b border-slate-200">
+                <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center shrink-0">
+                  <Award className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-purple-700">Penilaian Kinerja Diktendik</div>
+                  <h3 className="font-bold text-base text-slate-900">
+                    Koneksi GAS &amp; Spreadsheet PKG
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Terpisah dari database Portal Guru agar performa pencatatan penilaian, supervisi, ketidakhadiran, dan Analisis PKG tetap cepat.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSavePenilaianSettings} className="space-y-4 text-xs">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700">
+                      ID Google Spreadsheet Penilaian
+                    </label>
+                    <a
+                      href={penilaianSpreadsheetEditUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] text-purple-700 hover:underline inline-flex items-center gap-1 font-semibold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Buka Spreadsheet</span>
+                    </a>
+                  </div>
+                  <input
+                    type="text"
+                    value={penilaianSpreadsheetId}
+                    onChange={(e) => setPenilaianSpreadsheetId(e.target.value)}
+                    placeholder={PENILAIAN_SPREADSHEET_ID}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-[11px] text-slate-800 focus:border-purple-600 outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    URL Web App Google Apps Script (GAS Penilaian)
+                  </label>
+                  <input
+                    type="url"
+                    value={penilaianAppsScriptUrl}
+                    onChange={(e) => setPenilaianAppsScriptUrl(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-[11px] text-slate-800 focus:border-purple-600 outline-none"
+                    required
+                  />
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    Endpoint aktif untuk sinkronisasi Penilaian Rekan, Supervisi, Absensi, Yayasan, Rapor Diktendik, Ketidakhadiran, dan Analisis PKG.
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleTestPenilaianConnection}
+                    disabled={testingPenilaianApi}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-purple-200 hover:bg-purple-50 text-purple-800 text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${testingPenilaianApi ? 'animate-spin' : ''}`} />
+                    <span>{testingPenilaianApi ? 'Menguji...' : 'Uji Koneksi API'}</span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={savingPenilaian}
+                    className="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:bg-purple-400 text-white text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ml-auto cursor-pointer"
+                  >
+                    {savingPenilaian ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Menyimpan...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Simpan Pengaturan</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {penilaianSavedMsg && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{penilaianSavedMsg}</span>
+                  </div>
+                )}
+
+                {penilaianTestResult && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                      penilaianTestResult.success
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {penilaianTestResult.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    )}
+                    <span>{penilaianTestResult.message}</span>
+                  </div>
+                )}
+              </form>
+            </div>
+
+            {/* Struktur 7 Sheet Database Penilaian */}
+            <div className="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+                <div>
+                  <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                    <Table className="w-4 h-4 text-purple-600" />
+                    <span>Struktur Sheet Spreadsheet Penilaian Kinerja</span>
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    7 lembar kerja otomatis yang dikelola oleh Web App GAS Penilaian
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleInitPenilaianSheets}
+                  disabled={initializingPenilaianSheets}
+                  className="px-3.5 py-2 bg-purple-700 hover:bg-purple-800 disabled:bg-purple-400 text-white rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${initializingPenilaianSheets ? 'animate-spin' : ''}`} />
+                  <span>{initializingPenilaianSheets ? 'Menyiapkan Sheet...' : 'Inisialisasi Semua Sheet'}</span>
+                </button>
+              </div>
+
+              {initPenilaianSheetsResult && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                    initPenilaianSheetsResult.success
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {initPenilaianSheetsResult.success ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <span>{initPenilaianSheetsResult.message}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-mono font-bold text-purple-900 block">Penilaian_Antar_Rekan</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    8 indikator sikap, adab, &amp; keteladanan antar rekan sejawat dan penyeimbang kepala sekolah.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-mono font-bold text-purple-900 block">Supervisi</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Skor 1a. KBM dan 1b. Administrasi yang diinput oleh Kepala Sekolah atau Tim Kurikulum.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-mono font-bold text-purple-900 block">Absensi_Disiplin</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Komponen 2a Hadir, 2b Telat, 2c Pulang, 2d Doa Bersama, dan 2e Share Eflayer.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-mono font-bold text-purple-900 block">Kegiatan_Yayasan</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Partisipasi 3a Milad, 3b Ta&apos;lim Bulanan, dan 3c Sosialisasi Program Yayasan.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-mono font-bold text-purple-900 block">Rapor_Diktendik</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Rekapitulasi nilai akhir tertimbang, predikat kinerja, serta catatan pembinaan rapor.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-mono font-bold text-purple-900 block">Ketidakhadiran</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Catatan izin, sakit, cuti, dinas luar, serta guru inval yang terhubung dengan kedisiplinan.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-purple-50/60 border border-purple-200 space-y-1 sm:col-span-2">
+                  <span className="font-mono font-bold text-purple-900 block">Analisis_AI_PKG</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Riwayat evaluasi 5 pakar PKG per guru beserta skor tertimbang, predikat, kekuatan utama, dan rekomendasi tindak lanjut.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Skrip Backend GAS Penilaian Kinerja */}
+          <div className="bg-slate-900 text-white p-6 rounded-2xl border border-slate-800 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-xl bg-white/10 text-purple-300 shrink-0">
+                  <Code2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-white">
+                    Skrip Google Apps Script Khusus Penilaian Kinerja
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Pasang skrip ini di Spreadsheet Penilaian (ID: {penilaianSpreadsheetId || PENILAIAN_SPREADSHEET_ID}), lalu Deploy sebagai Web App (Execute as: Me, Who has access: Anyone).
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyPenilaianScript}
+                className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer self-start sm:self-auto"
+              >
+                {copiedPenilaianScript ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedPenilaianScript ? 'Kode Tersalin!' : 'Salin Kode GAS Penilaian'}</span>
+              </button>
+            </div>
+
+            <pre className="max-h-96 overflow-auto p-4 bg-slate-950 rounded-xl text-[11px] font-mono text-purple-200 border border-slate-800 leading-relaxed selection:bg-purple-600 selection:text-white">
+              <code>{GAS_SCRIPT_CODE}</code>
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: PENGATURAN UPDATE EFLAYER (GAS & SPREADSHEET TERPISAH) */}
+      {activeSection === 'eflayer' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Form Konfigurasi GAS & Spreadsheet Update Eflayer */}
+            <div className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
+              <div className="flex items-start gap-3 pb-4 border-b border-slate-200">
+                <div className="w-10 h-10 rounded-xl bg-fuchsia-50 text-fuchsia-700 flex items-center justify-center shrink-0">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-fuchsia-700">3. Update Eflayer &amp; Sosmed</div>
+                  <h3 className="font-bold text-base text-slate-900">
+                    Koneksi GAS &amp; Spreadsheet Eflayer
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Menghubungkan laporan publikasi e-flyer &amp; bukti tangkapan layar guru langsung ke Google Spreadsheet dan 4 subfolder Google Drive.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveEflayerSettings} className="space-y-4 text-xs">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700">
+                      ID Google Spreadsheet Update Eflayer
+                    </label>
+                    <a
+                      href={eflayerSpreadsheetEditUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] text-fuchsia-700 hover:underline inline-flex items-center gap-1 font-semibold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Buka Spreadsheet</span>
+                    </a>
+                  </div>
+                  <input
+                    type="text"
+                    value={eflayerSpreadsheetId}
+                    onChange={(e) => setEflayerSpreadsheetId(e.target.value)}
+                    placeholder={EFLAYER_SPREADSHEET_ID}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-[11px] text-slate-800 focus:border-fuchsia-600 outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    URL Web App Google Apps Script (GAS Update Eflayer)
+                  </label>
+                  <input
+                    type="url"
+                    value={eflayerAppsScriptUrl}
+                    onChange={(e) => setEflayerAppsScriptUrl(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono text-[11px] text-slate-800 focus:border-fuchsia-600 outline-none"
+                    required
+                  />
+                  <span className="text-[11px] text-slate-500 mt-1 block">
+                    Endpoint aktif untuk menerima pengiriman laporan &amp; bukti screenshot dari menu Update Eflayer (sheet <code className="font-mono text-slate-700">Form Responses 1</code>).
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleTestEflayerConnection}
+                    disabled={testingEflayerApi}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-fuchsia-200 hover:bg-fuchsia-50 text-fuchsia-800 text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${testingEflayerApi ? 'animate-spin' : ''}`} />
+                    <span>{testingEflayerApi ? 'Menguji...' : 'Uji Koneksi API'}</span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={savingEflayer}
+                    className="px-4 py-2 rounded-xl bg-fuchsia-700 hover:bg-fuchsia-800 disabled:bg-fuchsia-400 text-white text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ml-auto cursor-pointer"
+                  >
+                    {savingEflayer ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Menyimpan...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Simpan Pengaturan</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {eflayerSavedMsg && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{eflayerSavedMsg}</span>
+                  </div>
+                )}
+
+                {eflayerTestResult && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                      eflayerTestResult.success
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {eflayerTestResult.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    )}
+                    <span>{eflayerTestResult.message}</span>
+                  </div>
+                )}
+              </form>
+            </div>
+
+            {/* Folder Penyimpanan Google Drive & Panduan Deploy */}
+            <div className="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+                <div>
+                  <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-fuchsia-600" />
+                    <span>Folder Penyimpanan Bukti Google Drive (4 Subfolder)</span>
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Raport Guru &gt; Laporan Update Sosmed — otomatis menyimpan screenshot Bukti 1 s.d. Bukti 4
+                  </p>
+                </div>
+
+                <a
+                  href={eflayerDriveParentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold transition flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto"
+                >
+                  <span>Buka Folder Utama</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-bold text-slate-800 block">1. Bukti Update (Screenshoot) 1</span>
+                  <code className="text-[10px] text-slate-600 font-mono break-all">
+                    1X8toPB6eS9zrWvyNGeQt-qrlc_Gm4HrsqD1i0TRn9YigjstMY7rvsdwdQo7qegfsL9-4qb1u
+                  </code>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-bold text-slate-800 block">2. Bukti Update (Screenshoot) 2</span>
+                  <code className="text-[10px] text-slate-600 font-mono break-all">
+                    1zsVrS_PECmdPlqSKOq87kbiH8o8RPR8VGdmPsKomgHFlO4DD4gfqtdpruJc3iMeHfebdjri2
+                  </code>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-bold text-slate-800 block">3. Bukti Update (Screenshoot) 3</span>
+                  <code className="text-[10px] text-slate-600 font-mono break-all">
+                    13ywN4mi08nVKkW1FUKV4uRQd7g6aYXZXQmlEy09nMeZd0zL4IZdrtsTpeEhKeTTFSOnZP5lY
+                  </code>
+                </div>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="font-bold text-slate-800 block">4. Bukti Update (Screenshoot) 4</span>
+                  <code className="text-[10px] text-slate-600 font-mono break-all">
+                    13B_LX0hLZXlZ1a6djk7D5k_5NXWEbNk7WRCxAPAhOYGWKqoElqZtNWRhXhpSCm7AdumuiX9W
+                  </code>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-fuchsia-50/60 border border-fuchsia-200 space-y-2 text-xs">
+                <h5 className="font-bold text-fuchsia-950">Panduan Singkat Pemasangan / Pembaruan Script:</h5>
+                <ol className="list-decimal list-inside space-y-1.5 text-[11px] text-slate-700 leading-relaxed">
+                  <li>
+                    Buka Spreadsheet Update Eflayer &rarr; pilih menu <strong>Ekstensi (Extensions)</strong> &rarr; <strong>Apps Script</strong>.
+                  </li>
+                  <li>
+                    Salin kode skrip di bawah ini dan tempelkan ke editor Apps Script, lalu klik <strong>Simpan (Save)</strong>.
+                  </li>
+                  <li>
+                    Klik <strong>Terapkan (Deploy)</strong> &rarr; <strong>Penerapan Baru / Kelola Penerapan (New version)</strong> dengan akses <strong>Siapa saja (Anyone)</strong>.
+                  </li>
+                  <li>
+                    Salin URL Web App berakhiran <code className="font-mono">/exec</code> ke kolom di sebelah kiri, lalu klik <strong>Simpan Pengaturan</strong>.
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          {/* Skrip Backend GAS Update Eflayer */}
+          <div className="bg-slate-900 text-white p-6 rounded-2xl border border-slate-800 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-xl bg-white/10 text-fuchsia-300 shrink-0">
+                  <Code2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-white">
+                    Skrip Google Apps Script Khusus Update Eflayer
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Pasang skrip ini di Spreadsheet Update Eflayer (ID: {eflayerSpreadsheetId || EFLAYER_SPREADSHEET_ID}), lalu Deploy sebagai Web App (Execute as: Me, Who has access: Anyone).
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyEflayerScript}
+                className="px-4 py-2 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-700 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer self-start sm:self-auto"
+              >
+                {copiedEflayerScript ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedEflayerScript ? 'Kode Tersalin!' : 'Salin Kode GAS Eflayer'}</span>
+              </button>
+            </div>
+
+            <pre className="max-h-96 overflow-auto p-4 bg-slate-950 rounded-xl text-[11px] font-mono text-fuchsia-200 border border-slate-800 leading-relaxed selection:bg-fuchsia-600 selection:text-white">
+              <code>{RECOMMENDED_APPS_SCRIPT_CODE}</code>
+            </pre>
           </div>
         </div>
       )}

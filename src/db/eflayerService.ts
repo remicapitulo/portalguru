@@ -1,5 +1,6 @@
 import { User } from '../types';
 import { dbService } from './storage';
+import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
 
 export interface EflyerReport {
   id: string;
@@ -91,13 +92,62 @@ export function getDrivePreviewEmbedUrl(rawUrl?: string): string {
   return rawUrl;
 }
 
-const EFLAYER_SPREADSHEET_ID = '1MhXpEaCXJJSkwoRTtMi1yofgBRvyOgqX7nSdREJn-bU';
+export const EFLAYER_SPREADSHEET_ID = '1MhXpEaCXJJSkwoRTtMi1yofgBRvyOgqX7nSdREJn-bU';
+export const DEFAULT_EFLAYER_APPS_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbzwl296baWL4h3gCVlkWYzcEocV-wO3i-V0SZykFD5N29xBsyq2XZIjvGjv_NPzbQsW/exec';
 const EFLAYER_SHEET_NAME = 'Form Responses 1';
 const LOCAL_STORAGE_KEY = 'portal_guru_eflayer_local_submissions_v1';
 const CACHE_STORAGE_KEY = 'portal_guru_eflayer_sheet_cache_v1';
 
 export class EflyerService {
   private static instance: EflyerService;
+  private lastSheetFetchAt = 0;
+  private lastSheetReports: EflyerReport[] | null = null;
+  private cachedLocalReports: EflyerReport[] | null = null;
+  private inFlightSheetPromise: Promise<{ success: boolean; data: EflyerReport[]; message?: string }> | null = null;
+  private parsedMetaCache = new WeakMap<EflyerReport, { year: number; month: number; nameLower: string; nameTokens: string[] }>();
+
+  public invalidateCache(scriptUrl?: string, spreadsheetId?: string): void {
+    this.lastSheetFetchAt = 0;
+    this.lastSheetReports = null;
+    const activeSheetId = spreadsheetId || dbService.getConfig().eflayer_spreadsheet_id || EFLAYER_SPREADSHEET_ID;
+    invalidateServerGasCache(`https://docs.google.com/spreadsheets/d/${activeSheetId}/gviz/tq`);
+    const activeScriptUrl = scriptUrl || dbService.getConfig().eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL;
+    if (activeScriptUrl) {
+      invalidateServerGasCache(activeScriptUrl);
+    }
+  }
+
+  public async testConnection(scriptUrl?: string): Promise<{ success: boolean; message: string }> {
+    const targetUrl = (scriptUrl || dbService.getConfig().eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL).trim();
+    if (!targetUrl || !targetUrl.startsWith('https://')) {
+      return { success: false, message: 'URL Web App Google Apps Script Eflayer belum valid (harus diawali https://).' };
+    }
+    try {
+      const sep = targetUrl.includes('?') ? '&' : '?';
+      const res = await cachedGasGet(`${targetUrl}${sep}action=getEflyer&_t=${Date.now()}`, { force: true });
+      const text = await res.text();
+      if (text.includes('ServiceLogin') || text.includes('accounts.google.com')) {
+        return {
+          success: false,
+          message: 'Akses ditolak Google. Pastikan saat Deploy Web App opsi "Who has access" disetel ke "Anyone (Siapa saja)".'
+        };
+      }
+      const json = JSON.parse(text);
+      if (json && json.success) {
+        const count = Array.isArray(json.data) ? json.data.length : 0;
+        return {
+          success: true,
+          message: count > 0
+            ? `Koneksi API GAS Update Eflayer berhasil! (${count} data laporan ditemukan di spreadsheet)`
+            : (json.message || 'Koneksi API GAS Update Eflayer aktif dan siap digunakan!')
+        };
+      }
+      return { success: false, message: json?.message || json?.error || 'Respon Web App GAS tidak sesuai.' };
+    } catch (err: any) {
+      return { success: false, message: 'Gagal menguji koneksi: ' + (err?.message || String(err)) };
+    }
+  }
 
   public static getInstance(): EflyerService {
     if (!EflyerService.instance) {
@@ -199,28 +249,34 @@ export class EflyerService {
     return { year: fallback.getFullYear(), month: fallback.getMonth() + 1, day: fallback.getDate(), formatted: fallback.toISOString().split('T')[0] };
   }
 
-  // Get local reports stored in browser
+  // Get local reports stored in browser (memoized in memory)
   public getLocalReports(): EflyerReport[] {
+    if (this.cachedLocalReports) {
+      return this.cachedLocalReports;
+    }
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (saved) {
-        return JSON.parse(saved);
+        this.cachedLocalReports = JSON.parse(saved);
+        return this.cachedLocalReports || [];
       }
     } catch (e) {
       console.warn('Failed reading local eflyer reports:', e);
     }
-    return [];
+    this.cachedLocalReports = [];
+    return this.cachedLocalReports;
   }
 
   // Save new local report with robust quota-protection and fallback
   public saveLocalReport(report: Omit<EflyerReport, 'id' | 'source'>): EflyerReport {
-    const list = this.getLocalReports();
+    const list = [...this.getLocalReports()];
     const newReport: EflyerReport = {
       ...report,
       id: `EFL-LOC-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       source: 'local'
     };
     list.unshift(newReport);
+    this.cachedLocalReports = list;
 
     // 1. Coba simpan normal
     try {
@@ -339,6 +395,7 @@ export class EflyerService {
       }
 
       if (json && (json.success || json.status === 'success')) {
+        this.invalidateCache(scriptUrl);
         return {
           success: true,
           message: json.message || 'Data berhasil dikirim dan tersimpan ke Google Drive & Spreadsheet!',
@@ -368,13 +425,33 @@ export class EflyerService {
     }
   }
 
-  // Fetch live reports from Google Spreadsheet Form Responses 1
-  public async fetchSpreadsheetReports(): Promise<{ success: boolean; data: EflyerReport[]; message?: string }> {
-    // 1. Jalur Utama Tercepat: Google Visualization API (jika Spreadsheet memiliki izin Pelihat)
+  // Fetch live reports from Google Spreadsheet Form Responses 1 (with 2-min TTL & in-flight deduplication)
+  public async fetchSpreadsheetReports(options?: { force?: boolean; ttlMs?: number }): Promise<{ success: boolean; data: EflyerReport[]; message?: string }> {
+    const ttlMs = options?.ttlMs ?? 120000;
+    if (!options?.force && this.lastSheetReports && Date.now() - this.lastSheetFetchAt < ttlMs) {
+      return { success: true, data: this.lastSheetReports };
+    }
+
+    if (!options?.force && this.inFlightSheetPromise) {
+      return this.inFlightSheetPromise;
+    }
+
+    const task = this._executeFetchSpreadsheetReports(options).finally(() => {
+      if (this.inFlightSheetPromise === task) {
+        this.inFlightSheetPromise = null;
+      }
+    });
+    this.inFlightSheetPromise = task;
+    return task;
+  }
+
+  private async _executeFetchSpreadsheetReports(options?: { force?: boolean }): Promise<{ success: boolean; data: EflyerReport[]; message?: string }> {
+    const activeSpreadsheetId = dbService.getConfig().eflayer_spreadsheet_id || EFLAYER_SPREADSHEET_ID;
+    // 1. Jalur Utama Tercepat: Google Visualization API (melalui shared cache proxy jika tersedia)
     try {
-      const csvUrl = `https://docs.google.com/spreadsheets/d/${EFLAYER_SPREADSHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(EFLAYER_SHEET_NAME)}&_t=${Date.now()}`;
+      const csvUrl = `https://docs.google.com/spreadsheets/d/${activeSpreadsheetId}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(EFLAYER_SHEET_NAME)}&_t=${Date.now()}`;
       
-      const res = await fetch(csvUrl);
+      const res = await cachedGasGet(csvUrl, { force: options?.force });
       if (res.status === 200) {
         const text = await res.text();
         if (!text.includes('ServiceLogin') && !text.includes('accounts.google.com') && !text.startsWith('<!DOCTYPE html>')) {
@@ -448,6 +525,8 @@ export class EflyerService {
               // ignore
             }
 
+            this.lastSheetReports = parsedReports;
+            this.lastSheetFetchAt = Date.now();
             return { success: true, data: parsedReports };
           }
         }
@@ -457,11 +536,11 @@ export class EflyerService {
     }
 
     // 2. Jalur Alternatif Mandiri: Google Apps Script Web App (Privat, Tanpa Share Public)
-    const scriptUrl = dbService.getConfig().eflayer_apps_script_url || 'https://script.google.com/macros/s/AKfycbzwl296baWL4h3gCVlkWYzcEocV-wO3i-V0SZykFD5N29xBsyq2XZIjvGjv_NPzbQsW/exec';
+    const scriptUrl = dbService.getConfig().eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL;
     if (scriptUrl) {
       try {
         const gasUrl = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=getEflyer&_t=${Date.now()}`;
-        const gasRes = await fetch(gasUrl);
+        const gasRes = await cachedGasGet(gasUrl, { force: options?.force });
         const gasJson = await gasRes.json();
         if (gasJson && gasJson.success && Array.isArray(gasJson.data) && gasJson.data.length > 0) {
           try {
@@ -469,6 +548,8 @@ export class EflyerService {
           } catch (e) {
             // ignore
           }
+          this.lastSheetReports = gasJson.data;
+          this.lastSheetFetchAt = Date.now();
           return { success: true, data: gasJson.data };
         }
       } catch (gasErr) {
@@ -496,14 +577,58 @@ export class EflyerService {
     };
   }
 
-  // Get all reports combined (local + spreadsheet)
-  public async getAllReports(): Promise<EflyerReport[]> {
+  // Deduplicate local & spreadsheet eflyer reports by normalized date + teacher name + platform
+  public deduplicateReports(list: EflyerReport[]): EflyerReport[] {
+    if (!Array.isArray(list) || list.length === 0) return [];
+    const seen = new Map<string, EflyerReport>();
+    const result: EflyerReport[] = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || !item.nama) continue;
+      const parsed = this.parseDate(item.tanggal_update || item.timestamp);
+      const nameNorm = item.nama.trim().toLowerCase().replace(/\s+/g, ' ');
+      const platNorm = (item.platform || 'Status WA').trim().toLowerCase();
+      const b1 = (item.bukti_1 || '').trim();
+      const fp = `${nameNorm}|${parsed.formatted}|${platNorm}|${b1.startsWith('http') ? b1 : 'local'}`;
+
+      const existing = seen.get(fp);
+      if (!existing) {
+        // Also check same name + formatted date + platform where one has spreadsheet source and local still holds base64
+        const looseFp = `${nameNorm}|${parsed.formatted}|${platNorm}`;
+        const looseExisting = seen.get(looseFp);
+        if (looseExisting && item.source !== looseExisting.source) {
+          // Prefer spreadsheet record with https URL over duplicate local entry
+          if (item.source === 'spreadsheet') {
+            const idx = result.indexOf(looseExisting);
+            if (idx >= 0) result[idx] = item;
+            seen.set(looseFp, item);
+          }
+          continue;
+        }
+        seen.set(fp, item);
+        seen.set(looseFp, item);
+        result.push(item);
+      } else if (existing.source === 'local' && item.source === 'spreadsheet') {
+        const idx = result.indexOf(existing);
+        if (idx >= 0) result[idx] = item;
+        seen.set(fp, item);
+      }
+    }
+
+    return result;
+  }
+
+  public getCombinedReports(sheetData: EflyerReport[]): EflyerReport[] {
     const local = this.getLocalReports();
+    return this.deduplicateReports([...sheetData, ...local]);
+  }
+
+  // Get all reports combined (local + spreadsheet, deduplicated)
+  public async getAllReports(): Promise<EflyerReport[]> {
     const sheetRes = await this.fetchSpreadsheetReports();
     const sheet = sheetRes.success ? sheetRes.data : [];
-
-    // Deduplicate and combine (local first)
-    return [...local, ...sheet];
+    return this.getCombinedReports(sheet);
   }
 
   // Helper ekstrak kata nama tanpa gelar akademik dan variasi konsonan ganda
@@ -547,16 +672,32 @@ export class EflyerService {
       .trim();
   }
 
-  // Check if a report belongs to a given user (cerdas dan akurat)
+  private getReportMeta(report: EflyerReport) {
+    let cached = this.parsedMetaCache.get(report);
+    if (!cached) {
+      const parsed = this.parseDate(report.tanggal_update || report.timestamp);
+      const nameLower = (report.nama || '').toLowerCase().trim();
+      cached = {
+        year: parsed.year,
+        month: parsed.month,
+        nameLower,
+        nameTokens: this.getNameTokens(report.nama || ''),
+      };
+      this.parsedMetaCache.set(report, cached);
+    }
+    return cached;
+  }
+
+  // Check if a report belongs to a given user (cerdas dan akurat, menggunakan token cache)
   public isReportForUser(report: EflyerReport, user: User): boolean {
     if (!user) return false;
-    const reportName = report.nama || '';
+    const meta = this.getReportMeta(report);
     const userName = user.nama || '';
 
     // Kecocokan langsung
-    if (reportName.toLowerCase().trim() === userName.toLowerCase().trim()) return true;
+    if (meta.nameLower === userName.toLowerCase().trim()) return true;
 
-    const repTokens = this.getNameTokens(reportName);
+    const repTokens = meta.nameTokens;
     const userTokens = this.getNameTokens(userName);
 
     if (repTokens.length > 0 && userTokens.length > 0) {
@@ -574,7 +715,7 @@ export class EflyerService {
     if (user.nip_aliases && user.nip_aliases.length > 0) {
       for (const alias of user.nip_aliases) {
         if (!alias) continue;
-        if (reportName.toLowerCase().includes(alias.toLowerCase().trim())) return true;
+        if (meta.nameLower.includes(alias.toLowerCase().trim())) return true;
         const aliasTokens = this.getNameTokens(alias);
         if (aliasTokens.length > 0 && repTokens.length > 0) {
           if (repTokens.join('') === aliasTokens.join('')) return true;
@@ -590,26 +731,26 @@ export class EflyerService {
     return false;
   }
 
-  // Calculate monthly summary (Jan - Des) for a specific teacher and year
+  // Calculate monthly summary (Jan - Des) in a single O(N) pass
   public calculateTeacherMonthlySummary(
     reports: EflyerReport[],
     teacher: User,
     targetYear: number
   ): MonthSummary[] {
-    const teacherReports = reports.filter((r) => {
-      if (!this.isReportForUser(r, teacher)) return false;
-      const parsed = this.parseDate(r.tanggal_update || r.timestamp);
-      return parsed.year === targetYear;
-    });
+    const monthCounts = new Array<number>(12).fill(0);
 
-    const summaries: MonthSummary[] = MONTH_NAMES.map((name, index) => {
-      const monthNum = index + 1;
-      const monthReports = teacherReports.filter((r) => {
-        const parsed = this.parseDate(r.tanggal_update || r.timestamp);
-        return parsed.month === monthNum;
-      });
+    for (let i = 0; i < reports.length; i++) {
+      const r = reports[i];
+      const meta = this.getReportMeta(r);
+      if (meta.year !== targetYear) continue;
+      if (meta.month < 1 || meta.month > 12) continue;
+      if (this.isReportForUser(r, teacher)) {
+        monthCounts[meta.month - 1]++;
+      }
+    }
 
-      const count = monthReports.length;
+    return MONTH_NAMES.map((name, index) => {
+      const count = monthCounts[index];
       return {
         monthIndex: index,
         monthName: name,
@@ -617,21 +758,20 @@ export class EflyerService {
         poin: calculateEflyerPoin(count),
       };
     });
-
-    return summaries;
   }
 
-  // Get all cached reports synchronously
+  // Get all cached reports synchronously without repeated JSON.parse
   public getCachedReports(): EflyerReport[] {
-    const local = this.getLocalReports();
-    let cachedSheet: EflyerReport[] = [];
-    try {
-      const saved = localStorage.getItem(CACHE_STORAGE_KEY);
-      if (saved) {
-        cachedSheet = JSON.parse(saved);
+    if (!this.lastSheetReports) {
+      try {
+        const saved = localStorage.getItem(CACHE_STORAGE_KEY);
+        const parsed = saved ? JSON.parse(saved) : [];
+        this.lastSheetReports = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        this.lastSheetReports = [];
       }
-    } catch (e) {}
-    return [...local, ...cachedSheet];
+    }
+    return this.getCombinedReports(this.lastSheetReports || []);
   }
 
   // Get teacher's average points for a given year (defaults to current year)
@@ -666,6 +806,8 @@ export const RECOMMENDED_APPS_SCRIPT_CODE = `/**
 var PARENT_FOLDER_ID = "1FA0fW-BwTF8EyRJ4F7FXYzjkUVLPr7Sj2kkKKTb_THRopT94npUSxtQIDpqMCjUXvl5MESYe";
 
 function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
   try {
     var rawData = e.postData.contents;
     var data = JSON.parse(rawData);
@@ -792,6 +934,8 @@ function doPost(e) {
       success: false,
       error: error.toString()
     })).setMimeType(ContentService.MimeType.JSON);
+  } finally {
+    lock.releaseLock();
   }
 }
 

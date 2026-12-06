@@ -3,7 +3,7 @@ import {
   Menu,
   LogOut,
   GraduationCap,
-  FileSpreadsheet,
+  Settings,
   PanelLeftClose,
   PanelLeftOpen
 } from 'lucide-react';
@@ -42,10 +42,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     usulan: 'Suara Guru & Aspirasi',
     jurnal: 'Jurnal Mengajar Harian',
     eflayer: 'Update Eflayer',
-    ketidakhadiran: 'Daftar Ketidakhadiran Guru & Tendik',
+    ketidakhadiran: 'Ketidakhadiran',
     penilaian: 'Penilaian Kinerja',
     'data-guru': 'Data Guru & Rekap',
-    'db-manager': 'Database Spreadsheet & Sinkronisasi',
+    'db-manager': 'Pengaturan Sistem & Integrasi',
     'report-print': 'Unduh Laporan PDF',
   };
 
@@ -125,19 +125,15 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Right: Quick DB Status Pill & User Profile */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        {/* Google Sheets Live Status Pill (Khusus Admin) */}
-        {currentUser &&
-          (currentUser.role.toLowerCase() === 'admin' ||
-           currentUser.role.toLowerCase() === 'administrator' ||
-           currentUser.role.toLowerCase().includes('admin')) &&
-          onOpenDbManager && (
+        {/* Quick Settings Button (Khusus Admin) */}
+        {currentUser && onOpenDbManager && (
           <button
             onClick={onOpenDbManager}
-            className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200 transition shrink-0 cursor-pointer"
-            title="Google Spreadsheet Terhubung (Klik untuk melihat status & sinkronisasi)"
+            className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200 transition shrink-0 whitespace-nowrap cursor-pointer"
+            title="Buka Pengaturan Portal & Integrasi Spreadsheet (Khusus Admin)"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Sheets: <strong className="text-emerald-700">Tersambung</strong></span>
+            <Settings className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>Pengaturan</span>
           </button>
         )}
 

@@ -6,8 +6,7 @@ import {
   Lightbulb,
   BookOpenCheck,
   Users,
-  Database,
-  FileSpreadsheet,
+  Settings,
   Globe,
   ExternalLink,
   LogOut,
@@ -18,7 +17,7 @@ import {
   Share2,
   CalendarX
 } from 'lucide-react';
-import { UserRole } from '../types';
+import { isAdminOrKepsek, isTendikOrOBRole } from '../utils/roles';
 
 export type NavItem =
   | 'beranda'
@@ -110,7 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'ketidakhadiran',
-      label: 'Ketidakhadiran Guru & Tendik',
+      label: 'Ketidakhadiran',
       shortLabel: 'Ketidakhadiran',
       icon: <CalendarX className="w-5 h-5 text-rose-400 shrink-0" />,
       badge: 'Izin/Sakit',
@@ -134,27 +133,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'db-manager',
-      label: 'Database Spreadsheet',
-      shortLabel: 'Database',
-      icon: <FileSpreadsheet className="w-5 h-5 text-emerald-400 shrink-0" />,
-      badge: 'Sheets',
+      label: 'Pengaturan',
+      shortLabel: 'Pengaturan',
+      icon: <Settings className="w-5 h-5 text-emerald-400 shrink-0" />,
+      badge: 'Admin',
       badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
     },
   ];
 
-  const normalizedRole = (role || '').toLowerCase().trim();
-  const isAdmin = Boolean(
-    normalizedRole === 'admin' ||
-    normalizedRole === 'administrator' ||
-    normalizedRole.includes('admin')
-  );
+  const isAdmin = isAdminOrKepsek({ role });
 
   // Role: Tendik & OB hanya memiliki akses ke 6 menu:
   // Beranda, Kalender Pendidikan, Suara Guru, Update Eflayer, Daftar Ketidakhadiran, Penilaian Kinerja
-  const isTendikOrOB = normalizedRole === 'tendik' || normalizedRole === 'ob';
+  const isTendikOrOB = isTendikOrOBRole({ role });
 
   const visibleMenuItems = menuItems.filter((item) => {
-    // 1. Data Guru & Rekap serta Database Spreadsheet: Hanya untuk Administrator
+    // 1. Data Guru & Rekap serta Pengaturan: Hanya untuk Administrator
     if (item.id === 'data-guru' || item.id === 'db-manager') {
       return isAdmin;
     }
@@ -278,9 +272,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 key={item.label}
                 onClick={() => {
-                  if (item.externalUrl) {
-                    window.open(item.externalUrl, '_blank');
-                  } else if (item.id) {
+                  if (item.id) {
                     onSelectTab(item.id);
                   }
                   if (window.innerWidth < 1024) onClose();

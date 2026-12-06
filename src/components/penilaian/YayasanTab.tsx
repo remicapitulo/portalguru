@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Building2, CheckCircle2, AlertCircle, Save, Lock, ShieldCheck } from 'lucide-react';
 import { User, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService, YayasanRecord } from '../../db/penilaianService';
@@ -12,6 +12,7 @@ interface YayasanTabProps {
   isAdmin: boolean;
   activeGasUrl: string;
   onDataUpdated: () => void;
+  refreshTrigger?: number;
 }
 
 export const YayasanTab: React.FC<YayasanTabProps> = ({
@@ -23,6 +24,7 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
   isAdmin,
   activeGasUrl,
   onDataUpdated,
+  refreshTrigger = 0,
 }) => {
   const isTeacher = currentUser?.role?.toLowerCase() === 'guru';
   const canEdit = isAdmin && !isTeacher;
@@ -49,6 +51,21 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    const validNip = !canEdit && currentUser
+      ? currentUser.nip
+      : (evaluatedTeachers.some((t) => t.nip === selectedNip) ? selectedNip : (evaluatedTeachers[0]?.nip || ''));
+    if (validNip !== selectedNip) {
+      setSelectedNip(validNip);
+      return;
+    }
+    const rec = validNip ? penilaianService.getYayasan(validNip, academicYear, semester) : undefined;
+    setMilad(rec?.milad || 0);
+    setTalim(rec?.talim || 0);
+    setSosialisasi(rec?.sosialisasi || 0);
+    setCatatan(rec?.catatan || '');
+  }, [selectedNip, academicYear, semester, refreshTrigger, canEdit, currentUser?.nip]);
 
   const handleSelectTeacher = (nip: string) => {
     setSelectedNip(nip);

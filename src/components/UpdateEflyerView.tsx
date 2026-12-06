@@ -20,9 +20,6 @@ import {
   Layers,
   Sparkles,
   ChevronDown,
-  Copy,
-  Check,
-  Code,
   Settings
 } from 'lucide-react';
 import jsPDF from 'jspdf';
@@ -33,18 +30,19 @@ import {
   EflyerReport,
   MONTH_NAMES,
   calculateEflyerPoin,
-  RECOMMENDED_APPS_SCRIPT_CODE,
+  DEFAULT_EFLAYER_APPS_SCRIPT_URL,
   getDriveDirectImageUrl,
   getDriveThumbnailUrl,
   getDrivePreviewEmbedUrl,
   extractDriveFileId,
 } from '../db/eflayerService';
-import { dbService } from '../db/storage';
+import { isAdminOrKepsek } from '../utils/roles';
 
 interface UpdateEflyerViewProps {
   currentUser: User | null;
   db: AppDatabase;
   config: SchoolConfig;
+  onOpenEflyerSettings?: () => void;
 }
 
 const PLATFORM_OPTIONS = [
@@ -103,8 +101,28 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
   currentUser,
   db,
   config,
+  onOpenEflyerSettings,
 }) => {
-  const [activeTab, setActiveTab] = useState<'form' | 'progress'>('form');
+  const EFLAYER_SUBTAB_KEY = 'portal_guru_eflayer_subtab';
+  const [activeTab, setActiveTab] = useState<'form' | 'progress'>(() => {
+    try {
+      const saved = localStorage.getItem(EFLAYER_SUBTAB_KEY);
+      if (saved === 'form' || saved === 'progress') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'form';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(EFLAYER_SUBTAB_KEY, activeTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab]);
   const [reports, setReports] = useState<EflyerReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -127,14 +145,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [remoteStatus, setRemoteStatus] = useState<string>('');
-
-  // Google Apps Script Modal & Configuration
-  const [scriptModalOpen, setScriptModalOpen] = useState(false);
-  const [scriptUrlInput, setScriptUrlInput] = useState<string>(
-    config.eflayer_apps_script_url || 'https://script.google.com/macros/s/AKfycbzwl296baWL4h3gCVlkWYzcEocV-wO3i-V0SZykFD5N29xBsyq2XZIjvGjv_NPzbQsW/exec'
-  );
-  const [scriptSaving, setScriptSaving] = useState(false);
-  const [copiedScript, setCopiedScript] = useState(false);
 
   // Tab 2 Progress Filters
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
@@ -174,17 +184,8 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     setPreviewImage(url);
   };
 
-  // Check if admin
-  const isAdmin = Boolean(
-    currentUser && (
-      (currentUser.role && (
-        currentUser.role.toLowerCase() === 'admin' ||
-        currentUser.role.toLowerCase() === 'administrator' ||
-        currentUser.role.toLowerCase().includes('admin')
-      )) ||
-      (config.headmaster_nip && currentUser.nip === config.headmaster_nip)
-    )
-  );
+  // Check if admin or Kepsek
+  const isAdmin = isAdminOrKepsek(currentUser, config);
 
   // List of active teachers for dropdown
   const teachers = useMemo(() => {
@@ -199,12 +200,11 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     setSyncError(null);
     try {
       const sheetRes = await eflyerService.fetchSpreadsheetReports();
-      const local = eflyerService.getLocalReports();
       if (sheetRes.success) {
-        setReports([...local, ...sheetRes.data]);
+        setReports(eflyerService.getCombinedReports(sheetRes.data));
         setSyncError(null);
       } else {
-        setReports(local);
+        setReports(eflyerService.getCombinedReports([]));
         if (sheetRes.message) {
           setSyncError(sheetRes.message);
         }
@@ -225,10 +225,9 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     setRefreshing(true);
     setSyncError(null);
     try {
-      const res = await eflyerService.fetchSpreadsheetReports();
-      const local = eflyerService.getLocalReports();
+      const res = await eflyerService.fetchSpreadsheetReports({ force: true });
       if (res.success) {
-        setReports([...local, ...res.data]);
+        setReports(eflyerService.getCombinedReports(res.data));
         setSyncError(null);
       } else {
         if (res.message) {
@@ -246,7 +245,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
   const handleFileUpload = async (file: File, boxNum: 1 | 2 | 3 | 4) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      alert('Mohon unggah berkas berupa gambar (JPG, PNG, WEBP).');
+      setErrorMessage('Mohon unggah berkas berupa gambar (JPG, PNG, WEBP).');
       return;
     }
 
@@ -341,7 +340,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       }
 
       // 2. Jika Google Apps Script sudah dipasang, sinkronkan ke Spreadsheet Google & Drive di latar belakang
-      const targetScriptUrl = config.eflayer_apps_script_url || scriptUrlInput;
+      const targetScriptUrl = config.eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL;
       if (targetScriptUrl && targetScriptUrl.trim()) {
         try {
           const remoteRes = await eflyerService.submitToAppsScript(reportPayload, targetScriptUrl);
@@ -584,47 +583,48 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
       {/* Top Banner & Tab Controls */}
-      <div className="bg-linear-to-r from-blue-900 via-indigo-950 to-slate-950 text-white rounded-3xl p-5 sm:p-7 shadow-xl border border-blue-800/40 relative overflow-hidden">
-        <div className="absolute -right-16 -top-16 w-72 h-72 bg-fuchsia-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute right-1/3 -bottom-16 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+      <section className="bg-linear-to-r from-fuchsia-900 via-purple-950 to-slate-950 text-white rounded-2xl sm:rounded-3xl p-5 sm:p-7 shadow-xl border border-fuchsia-800/40 relative overflow-hidden">
+        <div className="absolute -right-16 -top-16 w-72 h-72 bg-fuchsia-500/15 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute right-1/3 -bottom-16 w-64 h-64 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
 
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/30 text-xs font-semibold">
-                <Share2 className="w-3.5 h-3.5 text-fuchsia-300" />
-                <span>Publikasi Media & Eflyer</span>
-              </span>
+            <div className="flex items-center gap-2 text-xs font-semibold text-fuchsia-300">
+              <Share2 className="w-4 h-4 shrink-0" />
+              <span>Publikasi Media &amp; Eflayer</span>
+              <span aria-hidden="true">·</span>
+              <span>TA {config.academic_year}</span>
             </div>
 
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white">
-              Update Eflayer & Sosmed
+              Update Eflayer &amp; Sosmed
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm text-fuchsia-100/85 max-w-2xl leading-relaxed">
               Pelaporan mandiri publikasi materi promosi, e-flyer dakwah, dan agenda sekolah di media sosial guru beserta rekapitulasi progres penilaian bulanan.
             </p>
           </div>
 
           {/* Quick Actions */}
-          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-            {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0">
+            {isAdmin && onOpenEflyerSettings && (
               <button
-                onClick={() => setScriptModalOpen(true)}
-                className="px-3.5 py-2 rounded-xl bg-fuchsia-600/30 hover:bg-fuchsia-600/50 text-fuchsia-200 text-xs font-semibold backdrop-blur-xs border border-fuchsia-400/40 transition flex items-center gap-2 cursor-pointer"
-                title="Atur Google Script agar data tersimpan langsung ke Google Spreadsheet"
+                type="button"
+                onClick={onOpenEflyerSettings}
+                className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/20 transition flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Buka pengaturan GAS & Spreadsheet Update Eflayer di menu Pengaturan"
               >
-                <Code className="w-3.5 h-3.5 text-fuchsia-300" />
-                <span>{config.eflayer_apps_script_url ? 'Google Script Terhubung' : 'Pasang Google Script'}</span>
+                <Settings className="w-3.5 h-3.5 text-fuchsia-300 shrink-0" />
+                <span>Pengaturan GAS</span>
               </button>
             )}
 
             <button
               onClick={handleRefresh}
               disabled={refreshing || loading}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-xs border border-white/20 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              className="px-4 py-2.5 rounded-xl bg-white hover:bg-fuchsia-50 text-fuchsia-950 text-xs font-bold transition flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 shadow-sm"
               title="Sinkronkan data dengan Google Spreadsheet"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing || loading ? 'animate-spin text-fuchsia-400' : 'text-sky-300'}`} />
+              <RefreshCw className={`w-3.5 h-3.5 text-fuchsia-700 shrink-0 ${refreshing || loading ? 'animate-spin' : ''}`} />
               <span>{refreshing || loading ? 'Menyinkronkan...' : 'Sinkronkan Sheet'}</span>
             </button>
           </div>
@@ -681,7 +681,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
             )}
           </button>
         </div>
-      </div>
+      </section>
 
       {/* SPREADSHEET ACCESS WARNING IF RESTRICTED */}
       {syncError && (
@@ -1805,196 +1805,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                   </div>
                 ))
               )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ============================================================== */}
-      {/* MODAL: PENGATURAN & PANDUAN GOOGLE APPS SCRIPT EFLAYER */}
-      {/* ============================================================== */}
-      {scriptModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
-          <div className="relative max-w-3xl w-full bg-white rounded-3xl overflow-hidden shadow-2xl p-5 sm:p-7 flex flex-col max-h-[90vh]">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-fuchsia-100 text-fuchsia-700 flex items-center justify-center">
-                  <Code className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-black text-slate-900">
-                    Panduan & Pengaturan Google Apps Script Eflayer
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Menghubungkan form portal ke Spreadsheet Google (1MhXpEaCXJJSkwoRTtMi1yofgBRvyOgqX7nSdREJn-bU)
-                  </p>
-                </div>
-              </div>
-
-              <button
-                onClick={() => setScriptModalOpen(false)}
-                className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="overflow-y-auto space-y-5 pr-1 text-xs">
-              {/* Form Input Web App URL */}
-              <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-2xl space-y-2">
-                <label className="block text-xs font-bold text-blue-950">
-                  URL Aplikasi Web Google Script (Eflayer Web App URL)
-                </label>
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                  <input
-                    type="url"
-                    value={scriptUrlInput}
-                    onChange={(e) => setScriptUrlInput(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-blue-200 bg-white text-xs font-mono focus:border-blue-600 outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={scriptSaving || !scriptUrlInput.trim()}
-                    onClick={() => {
-                      setScriptSaving(true);
-                      dbService.updateConfig({ eflayer_apps_script_url: scriptUrlInput.trim() });
-                      setTimeout(() => {
-                        setScriptSaving(false);
-                        alert('URL Google Apps Script Eflayer berhasil disimpan!');
-                      }, 500);
-                    }}
-                    className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold transition flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    <Check className="w-4 h-4" />
-                    <span>{scriptSaving ? 'Menyimpan...' : 'Simpan URL Script'}</span>
-                  </button>
-                </div>
-                <p className="text-[11px] text-blue-700">
-                  Setelah memasang script di Google Spreadsheet, tempelkan URL Web App hasil Deploy ke kolom ini.
-                </p>
-              </div>
-
-              {/* Google Drive Target Folder Info */}
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl space-y-2.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-                      Folder Penyimpanan Google Drive Terkonfigurasi (4 Subfolder Lengkap)
-                    </span>
-                    <p className="text-xs font-bold text-slate-900">
-                      Raport Guru &gt; Laporan Update Sosme...
-                    </p>
-                  </div>
-                  <a
-                    href="https://drive.google.com/drive/folders/1FA0fW-BwTF8EyRJ4F7FXYzjkUVLPr7Sj2kkKKTb_THRopT94npUSxtQIDpqMCjUXvl5MESYe"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shrink-0"
-                  >
-                    <span>Buka Folder Utama</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-emerald-200/60 text-[11px]">
-                  <div className="bg-white/80 p-2 rounded-lg border border-emerald-100">
-                    <span className="font-bold text-slate-800 block">1. Bukti Update 1:</span>
-                    <code className="text-[10px] text-slate-600 font-mono break-all">1X8toPB6eS9zrWvyNGeQt-qrlc_Gm4HrsqD1i0TRn9YigjstMY7rvsdwdQo7qegfsL9-4qb1u</code>
-                  </div>
-                  <div className="bg-white/80 p-2 rounded-lg border border-emerald-100">
-                    <span className="font-bold text-slate-800 block">2. Bukti Update 2:</span>
-                    <code className="text-[10px] text-slate-600 font-mono break-all">1zsVrS_PECmdPlqSKOq87kbiH8o8RPR8VGdmPsKomgHFlO4DD4gfqtdpruJc3iMeHfebdjri2</code>
-                  </div>
-                  <div className="bg-white/80 p-2 rounded-lg border border-emerald-100">
-                    <span className="font-bold text-slate-800 block">3. Bukti Update 3:</span>
-                    <code className="text-[10px] text-slate-600 font-mono break-all">13ywN4mi08nVKkW1FUKV4uRQd7g6aYXZXQmlEy09nMeZd0zL4IZdrtsTpeEhKeTTFSOnZP5lY</code>
-                  </div>
-                  <div className="bg-white/80 p-2 rounded-lg border border-emerald-100">
-                    <span className="font-bold text-slate-800 block">4. Bukti Update 4:</span>
-                    <code className="text-[10px] text-slate-600 font-mono break-all">13B_LX0hLZXlZ1a6djk7D5k_5NXWEbNk7WRCxAPAhOYGWKqoElqZtNWRhXhpSCm7AdumuiX9W</code>
-                  </div>
-                </div>
-              </div>
-
-              {/* Step by step guide */}
-              <div className="space-y-3">
-                <h4 className="font-extrabold text-sm text-slate-900">
-                  Langkah-Langkah Pembaruan / Pemasangan Google Script:
-                </h4>
-
-                <ol className="space-y-2.5 list-decimal list-inside text-slate-700 leading-relaxed font-medium">
-                  <li className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                    <strong>Buka Spreadsheet Google:</strong> Buka file spreadsheet respon eflyer di Google Drive:{' '}
-                    <a
-                      href="https://docs.google.com/spreadsheets/d/1MhXpEaCXJJSkwoRTtMi1yofgBRvyOgqX7nSdREJn-bU/edit"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-blue-600 font-bold underline inline-flex items-center gap-1"
-                    >
-                      <span>Buka Spreadsheet 1MhXpEa...</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </li>
-
-                  <li className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                    <strong>Buka Editor Script:</strong> Pada menu atas spreadsheet, klik menu{' '}
-                    <span className="font-bold text-slate-900 bg-slate-200 px-1.5 py-0.5 rounded">Ekstensi (Extensions)</span>{' '}
-                    &rarr;{' '}
-                    <span className="font-bold text-slate-900 bg-slate-200 px-1.5 py-0.5 rounded">Apps Script</span>.
-                  </li>
-
-                  <li className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                    <strong>Perbarui Kode Script:</strong> Hapus kode lama di editor Apps Script, lalu salin dan tempel kode script yang telah disesuaikan dengan folder Drive tujuan pada kotak di bawah ini.
-                  </li>
-
-                  <li className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                    <strong>Simpan &amp; Terapkan (Deploy):</strong>
-                    <div className="mt-1 pl-4 space-y-1 text-slate-600 text-[11px]">
-                      <p>1. Klik ikon disket <strong>Simpan (Save)</strong>.</p>
-                      <p>2. Klik tombol biru <strong>Terapkan (Deploy)</strong> &rarr; pilih <strong>Kelola Penerapan (Manage deployments)</strong> atau <strong>Penerapan Baru (New deployment)</strong>.</p>
-                      <p>3. Jika sudah pernah deploy, klik ikon pensil <strong>Edit</strong> &rarr; pilih Versi: <strong>Versi Baru (New version)</strong> &rarr; klik <strong>Terapkan (Deploy)</strong>.</p>
-                      <p>4. Pastikan opsi <em>Siapa yang memiliki akses</em> adalah: <strong>Siapa saja (Anyone)</strong>.</p>
-                    </div>
-                  </li>
-
-                  <li className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                    <strong>Salin URL Web App:</strong> Salin <strong>URL Aplikasi Web</strong> yang dihasilkan (berakhiran <code>/exec</code>), lalu tempelkan pada kolom input di atas dan klik <strong>Simpan URL Script</strong>.
-                  </li>
-                </ol>
-              </div>
-
-              {/* Code Box */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-800">Kode Google Apps Script (Code.gs):</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(RECOMMENDED_APPS_SCRIPT_CODE);
-                      setCopiedScript(true);
-                      setTimeout(() => setCopiedScript(false), 3000);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {copiedScript ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Tersalin ke Clipboard!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Salin Seluruh Kode Script</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <pre className="p-4 bg-slate-900 text-slate-200 rounded-2xl text-[11px] font-mono overflow-x-auto max-h-60 border border-slate-800">
-                  {RECOMMENDED_APPS_SCRIPT_CODE}
-                </pre>
-              </div>
             </div>
           </div>
         </div>
