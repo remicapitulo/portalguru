@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   Plus,
@@ -12,17 +12,52 @@ import {
   Edit3,
   MapPin,
   FolderCheck,
-  AlertCircle
+  AlertCircle,
+  UploadCloud,
+  FolderPlus,
+  FileCheck,
+  Loader2,
+  X,
+  ExternalLink,
 } from 'lucide-react';
 import { AcademicEvent, User, SchoolConfig } from '../types';
 import { dbService } from '../db/storage';
+import { spreadsheetService } from '../db/spreadsheetService';
 import { isAdminOrKepsek } from '../utils/roles';
+import {
+  KALDIK_FILE_ACCEPT,
+  formatKaldikTargetNames,
+  inferKaldikMimeType,
+  isValidKaldikProposalFile,
+} from '../utils/filename';
 
 interface KaldikViewProps {
   currentUser: User | null;
   config: SchoolConfig;
   events: AcademicEvent[];
 }
+
+const MAX_KALDIK_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
+
+const formatBytes = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const readFileAsDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Gagal membaca berkas.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Terjadi kesalahan saat membaca berkas.'));
+    reader.readAsDataURL(file);
+  });
 
 export const KaldikView: React.FC<KaldikViewProps> = ({
   currentUser,
@@ -32,8 +67,8 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
   const isAdmin = isAdminOrKepsek(currentUser, config);
   const [searchTerm, setSearchTerm] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingEventId, setEditingEventId] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [editingEvent, setEditingEvent] = useState<AcademicEvent | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AcademicEvent | null>(null);
 
   // Form states
   const [namaKegiatan, setNamaKegiatan] = useState('');
@@ -42,8 +77,21 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
   const [penanggungJawab, setPenanggungJawab] = useState(currentUser?.nama || '');
   const [proposalUrl, setProposalUrl] = useState('');
   const [proposalName, setProposalName] = useState('');
+  const [proposalFileId, setProposalFileId] = useState('');
+  const [removeExistingProposal, setRemoveExistingProposal] = useState(false);
   const [deskripsi, setDeskripsi] = useState('');
   const [lokasi, setLokasi] = useState('');
+
+  // File upload states
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{
+    type: 'success' | 'warning';
+    message: string;
+  } | null>(null);
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -68,71 +116,263 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
     groupedEvents[monthKey].push(evt);
   });
 
+  // Live sanitized folder & filename preview
+  const targetPreview = useMemo(() => {
+    return formatKaldikTargetNames(
+      namaKegiatan,
+      selectedFile?.name || proposalName || '.pdf'
+    );
+  }, [namaKegiatan, selectedFile, proposalName]);
+
+  const showTemporaryBanner = (type: 'success' | 'warning', message: string) => {
+    setStatusBanner({ type, message });
+    setTimeout(() => {
+      setStatusBanner((prev) => (prev?.message === message ? null : prev));
+    }, 6500);
+  };
+
+  const resetModalFileState = () => {
+    setSelectedFile(null);
+    setFormError(null);
+    setIsDragging(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
   const handleOpenAdd = () => {
-    setEditingEventId(null);
+    setEditingEvent(null);
     setNamaKegiatan('');
     setTanggalAwal(new Date().toISOString().split('T')[0]);
     setTanggalAkhir('');
     setPenanggungJawab(currentUser?.nama || '');
     setProposalUrl('');
     setProposalName('');
+    setProposalFileId('');
+    setRemoveExistingProposal(false);
     setDeskripsi('');
     setLokasi('SMPIT Pondok Duta');
+    resetModalFileState();
     setModalOpen(true);
   };
 
   const handleOpenEdit = (evt: AcademicEvent) => {
-    setEditingEventId(evt.id);
+    setEditingEvent(evt);
     setNamaKegiatan(evt.nama_kegiatan);
     setTanggalAwal(evt.tanggal_awal_kegiatan);
     setTanggalAkhir(evt.tanggal_akhir_kegiatan || '');
     setPenanggungJawab(evt.penanggung_jawab || '');
     setProposalUrl(evt.proposal || '');
     setProposalName(evt.proposal_name || '');
+    setProposalFileId(evt.file_id || '');
+    setRemoveExistingProposal(false);
     setDeskripsi(evt.deskripsi || '');
     setLokasi(evt.lokasi || '');
+    resetModalFileState();
     setModalOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handlePickFile = (file: File | undefined | null) => {
+    setFormError(null);
+    if (!file) return;
+
+    if (!isValidKaldikProposalFile(file)) {
+      setFormError(
+        'Format file tidak didukung. Gunakan file PDF (.pdf), Word (.doc/.docx), Excel (.xls/.xlsx), atau PowerPoint (.ppt/.pptx).'
+      );
+      return;
+    }
+
+    if (file.size > MAX_KALDIK_FILE_SIZE_BYTES) {
+      setFormError(
+        `Ukuran file terlalu besar (${formatBytes(file.size)}). Batas maksimal unggahan adalah 15 MB.`
+      );
+      return;
+    }
+
+    setSelectedFile(file);
+    setRemoveExistingProposal(false);
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    handlePickFile(file);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    handlePickFile(file);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!namaKegiatan.trim() || !tanggalAwal) return;
 
-    if (editingEventId) {
-      dbService.updateEvent(editingEventId, {
-        nama_kegiatan: namaKegiatan.trim(),
+    setFormError(null);
+    setSubmitting(true);
+    const userNip = currentUser?.nip || 'ADMIN';
+    const cleanAgendaName = namaKegiatan.trim();
+
+    try {
+      // 1. Jika pengguna memilih file baru -> unggah ke Google Drive (otomatis buat folder & rename file sesuai agenda)
+      if (selectedFile) {
+        const base64Data = await readFileAsDataUrl(selectedFile);
+        const computedNames = formatKaldikTargetNames(cleanAgendaName, selectedFile.name);
+        const mimeType = inferKaldikMimeType(selectedFile);
+
+        const uploadRes = await spreadsheetService.uploadProposalToDrive(
+          {
+            rowIndex: editingEvent?.rowIndex,
+            nama_kegiatan: cleanAgendaName,
+            tanggal_awal_kegiatan: tanggalAwal,
+            tanggal_akhir_kegiatan: tanggalAkhir || '',
+            penanggung_jawab: penanggungJawab.trim(),
+            deskripsi: deskripsi.trim(),
+            lokasi: lokasi.trim(),
+            folder_id: config.drive_folder_id,
+            fileName: computedNames.fileName,
+            mimeType,
+            base64: base64Data,
+          },
+          userNip
+        );
+
+        if (!uploadRes.success || !uploadRes.fileUrl) {
+          setFormError(
+            `${uploadRes.message || 'Gagal mengunggah berkas ke Google Drive.'} Pastikan Skrip Code.gs Portal terbaru sudah di-deploy di menu Pengaturan.`
+          );
+          setSubmitting(false);
+          return;
+        }
+
+        const finalPayload: Omit<AcademicEvent, 'id'> = {
+          rowIndex: uploadRes.rowIndex || editingEvent?.rowIndex,
+          nama_kegiatan: cleanAgendaName,
+          tanggal_awal_kegiatan: tanggalAwal,
+          tanggal_akhir_kegiatan: tanggalAkhir || undefined,
+          penanggung_jawab: penanggungJawab.trim(),
+          proposal: uploadRes.fileUrl,
+          file_id: uploadRes.fileId || '',
+          proposal_name: uploadRes.fileName || computedNames.fileName,
+          deskripsi: deskripsi.trim() || undefined,
+          lokasi: lokasi.trim() || undefined,
+        };
+
+        if (editingEvent) {
+          dbService.updateEvent(editingEvent.id, finalPayload);
+        } else {
+          dbService.addEvent(finalPayload);
+        }
+
+        setModalOpen(false);
+        showTemporaryBanner(
+          'success',
+          `Agenda & file "${uploadRes.fileName || computedNames.fileName}" berhasil disimpan di folder Drive "${uploadRes.folderName || computedNames.folderName}".`
+        );
+        return;
+      }
+
+      // 2. Jika tidak memilih file baru (simpan agenda / hapus lampiran lama bila diminta)
+      let nextProposal = proposalUrl.trim() || undefined;
+      let nextFileId = proposalFileId.trim() || undefined;
+      let nextProposalName = proposalName.trim() || undefined;
+
+      if (removeExistingProposal) {
+        if (editingEvent?.rowIndex) {
+          await spreadsheetService.deleteProposalFromDrive(
+            editingEvent.rowIndex,
+            userNip,
+            editingEvent.file_id
+          );
+        }
+        nextProposal = undefined;
+        nextFileId = undefined;
+        nextProposalName = undefined;
+      }
+
+      const eventPayload: Omit<AcademicEvent, 'id'> = {
+        rowIndex: editingEvent?.rowIndex,
+        nama_kegiatan: cleanAgendaName,
         tanggal_awal_kegiatan: tanggalAwal,
         tanggal_akhir_kegiatan: tanggalAkhir || undefined,
         penanggung_jawab: penanggungJawab.trim(),
-        proposal: proposalUrl.trim() || undefined,
-        proposal_name: proposalName.trim() || 'Dokumen_Kegiatan.pdf',
+        proposal: nextProposal,
+        file_id: nextFileId,
+        proposal_name: nextProposalName,
         deskripsi: deskripsi.trim() || undefined,
         lokasi: lokasi.trim() || undefined,
-      });
-    } else {
-      dbService.addEvent({
-        nama_kegiatan: namaKegiatan.trim(),
-        tanggal_awal_kegiatan: tanggalAwal,
-        tanggal_akhir_kegiatan: tanggalAkhir || undefined,
-        penanggung_jawab: penanggungJawab.trim(),
-        proposal: proposalUrl.trim() || undefined,
-        proposal_name: proposalName.trim() || 'Dokumen_Kegiatan.pdf',
-        deskripsi: deskripsi.trim() || undefined,
-        lokasi: lokasi.trim() || undefined,
-      });
+      };
+
+      const savedEvent = editingEvent
+        ? (dbService.updateEvent(editingEvent.id, eventPayload), editingEvent)
+        : dbService.addEvent(eventPayload);
+
+      const sheetRes = await spreadsheetService.saveEventToSpreadsheet(
+        {
+          rowIndex: editingEvent?.rowIndex,
+          nama_kegiatan: cleanAgendaName,
+          tanggal_awal_kegiatan: tanggalAwal,
+          tanggal_akhir_kegiatan: tanggalAkhir || '',
+          penanggung_jawab: penanggungJawab.trim(),
+          proposal: nextProposal || '',
+          file_id: nextFileId || '',
+          deskripsi: deskripsi.trim(),
+          lokasi: lokasi.trim(),
+        },
+        userNip
+      );
+
+      if (sheetRes.success && sheetRes.rowIndex && savedEvent) {
+        dbService.updateEvent(savedEvent.id, { rowIndex: sheetRes.rowIndex });
+      }
+
+      setModalOpen(false);
+      showTemporaryBanner(
+        sheetRes.success ? 'success' : 'warning',
+        sheetRes.success
+          ? `Agenda "${cleanAgendaName}" berhasil disimpan dan disinkronkan ke Google Spreadsheet.`
+          : `Agenda "${cleanAgendaName}" tersimpan lokal. Sinkronisasi Spreadsheet tertunda (${sheetRes.message}).`
+      );
+    } catch (err: any) {
+      setFormError(err?.message || 'Terjadi kesalahan saat memproses agenda.');
+    } finally {
+      setSubmitting(false);
     }
-
-    setModalOpen(false);
   };
 
-  const handleDelete = (id: string, name: string) => {
-    setDeleteTarget({ id, name });
+  const handleDelete = (evt: AcademicEvent) => {
+    setDeleteTarget(evt);
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!deleteTarget) return;
-    dbService.deleteEvent(deleteTarget.id);
+    const target = deleteTarget;
     setDeleteTarget(null);
+    dbService.deleteEvent(target.id);
+
+    if (target.rowIndex || target.nama_kegiatan) {
+      const res = await spreadsheetService.deleteEventFromSpreadsheet(
+        {
+          rowIndex: target.rowIndex,
+          nama_kegiatan: target.nama_kegiatan,
+          file_id: target.file_id,
+        },
+        currentUser?.nip || 'ADMIN'
+      );
+      if (!res.success) {
+        showTemporaryBanner(
+          'warning',
+          `Agenda "${target.nama_kegiatan}" dihapus dari tampilan, namun sinkronisasi hapus ke Spreadsheet tertunda.`
+        );
+      } else {
+        showTemporaryBanner(
+          'success',
+          `Agenda "${target.nama_kegiatan}" berhasil dihapus dari Kalender Pendidikan.`
+        );
+      }
+    }
   };
 
   return (
@@ -146,9 +386,7 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
               <CalendarDays className="w-4 h-4 shrink-0" />
-              <span>Agenda &amp; Tahun Akademik</span>
-              <span aria-hidden="true">·</span>
-              <span>TA {config.academic_year}</span>
+              <span>Agenda &amp; Jadwal Kegiatan Sekolah</span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
               Kalender Pendidikan (Kaldik)
@@ -173,13 +411,40 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
         <FolderCheck className="w-5 h-5 text-emerald-600 shrink-0" />
         <div>
           <p className="font-bold">
-            Tahun Akademik Aktif: {config.academic_year}
+            Folder Penyimpanan Otomatis Kaldik Terhubung
           </p>
           <p className="text-[11px] text-emerald-700 mt-0.5">
-            Folder Google Drive penyimpanan berkas terhubung ke <em>&ldquo;{config.drive_folder_name || 'Arsip Administrasi SMPIT Pondok Duta'}&rdquo;</em>.
+            File proposal/panduan yang diunggah otomatis masuk ke subfolder nama agenda di dalam Google Drive <em>&ldquo;{config.drive_folder_name || 'Arsip Administrasi SMPIT Pondok Duta'}&rdquo;</em>.
           </p>
         </div>
       </div>
+
+      {/* Feedback Banner */}
+      {statusBanner && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 animate-in fade-in duration-200 ${
+            statusBanner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {statusBanner.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            )}
+            <span className="font-semibold">{statusBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Search Filter */}
       <div className="flex items-center justify-between gap-4">
@@ -321,6 +586,7 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
                             href={item.proposal}
                             target="_blank"
                             rel="noopener noreferrer"
+                            title={item.proposal_name || 'Buka File Proposal / Panduan'}
                             className="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-blue-300 bg-slate-50 hover:bg-blue-50 text-blue-700 text-xs font-bold transition flex items-center gap-1.5"
                           >
                             <FileText className="w-3.5 h-3.5 text-red-500" />
@@ -332,14 +598,14 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
                           <>
                             <button
                               onClick={() => handleOpenEdit(item)}
-                              className="p-2 rounded-xl text-slate-600 hover:text-blue-600 hover:bg-slate-100 transition"
+                              className="p-2 rounded-xl text-slate-600 hover:text-blue-600 hover:bg-slate-100 transition cursor-pointer"
                               title="Edit Agenda"
                             >
                               <Edit3 className="w-4 h-4" />
                             </button>
                             <button
-                              onClick={() => handleDelete(item.id, item.nama_kegiatan)}
-                              className="p-2 rounded-xl text-red-500 hover:bg-red-50 transition"
+                              onClick={() => handleDelete(item)}
+                              className="p-2 rounded-xl text-red-500 hover:bg-red-50 transition cursor-pointer"
                               title="Hapus Agenda"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -362,13 +628,15 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
           <div className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-100 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="font-black text-slate-900 text-base">
-                {editingEventId ? 'Edit Agenda Kegiatan' : 'Tambah Agenda Kegiatan Baru'}
+                {editingEvent ? 'Edit Agenda Kegiatan' : 'Tambah Agenda Kegiatan Baru'}
               </h3>
               <button
+                type="button"
+                disabled={submitting}
                 onClick={() => setModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer disabled:opacity-50"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
@@ -381,7 +649,7 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
                   type="text"
                   value={namaKegiatan}
                   onChange={(e) => setNamaKegiatan(e.target.value)}
-                  placeholder="Contoh: PTS Ganjil TA 2026/2027"
+                  placeholder="Contoh: PTS Ganjil Tahun Ajaran 2026/2027"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:border-blue-600 outline-none"
                   required
                 />
@@ -452,32 +720,180 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Tautan File Proposal / Panduan (Google Drive Link)
+              {/* FILE UPLOAD PROPOSAL / PANDUAN */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  Upload File Proposal / Panduan (PDF, Word, Excel, PowerPoint)
                 </label>
+
                 <input
-                  type="url"
-                  value={proposalUrl}
-                  onChange={(e) => setProposalUrl(e.target.value)}
-                  placeholder="https://drive.google.com/..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:border-blue-600 outline-none"
+                  ref={fileInputRef}
+                  type="file"
+                  accept={KALDIK_FILE_ACCEPT}
+                  onChange={handleFileInputChange}
+                  className="hidden"
                 />
+
+                {!selectedFile ? (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => fileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={handleDrop}
+                    className={`rounded-2xl border-2 border-dashed p-4 text-center transition cursor-pointer ${
+                      isDragging
+                        ? 'border-blue-500 bg-blue-50/70'
+                        : 'border-slate-200 hover:border-blue-400 hover:bg-slate-50/80'
+                    }`}
+                  >
+                    <UploadCloud className="w-7 h-7 text-blue-600 mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-slate-800">
+                      {proposalUrl && !removeExistingProposal
+                        ? 'Klik atau seret file baru untuk mengganti lampiran'
+                        : 'Klik atau seret file Proposal / Panduan ke sini'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Format: <strong>PDF, Word (.doc/.docx), Excel (.xls/.xlsx), PowerPoint (.ppt/.pptx)</strong> · Maks. 15 MB
+                    </p>
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                        <FileCheck className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate">
+                          {selectedFile.name}
+                        </p>
+                        <p className="text-[11px] text-blue-700 font-medium">
+                          {formatBytes(selectedFile.size)} · Siap diunggah ke Drive
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => resetModalFileState()}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-white transition cursor-pointer shrink-0"
+                      title="Batalkan pilihan file"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Existing file banner when editing */}
+                {!selectedFile && proposalUrl && !removeExistingProposal && (
+                  <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileText className="w-4 h-4 text-emerald-700 shrink-0" />
+                      <span className="font-semibold text-emerald-900 truncate">
+                        {proposalName || 'File Proposal / Panduan Tersimpan'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={proposalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-800 font-bold text-[11px] hover:bg-emerald-100 transition inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Buka</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setRemoveExistingProposal(true)}
+                        className="px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold text-[11px] transition cursor-pointer"
+                      >
+                        Hapus
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {removeExistingProposal && !selectedFile && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-[11px] text-amber-800">
+                    <span>Lampiran sebelumnya akan dilepas saat perubahan disimpan.</span>
+                    <button
+                      type="button"
+                      onClick={() => setRemoveExistingProposal(false)}
+                      className="font-bold underline cursor-pointer ml-2"
+                    >
+                      Urungkan
+                    </button>
+                  </div>
+                )}
+
+                {/* Automatic Folder & File Naming Preview */}
+                {namaKegiatan.trim() && (selectedFile || !proposalUrl || removeExistingProposal) && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1 text-[11px] text-slate-600">
+                    <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                      <FolderPlus className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      <span>Penamaan Otomatis Google Drive:</span>
+                    </div>
+                    <div className="pl-5 space-y-0.5">
+                      <p className="truncate">
+                        Folder: <strong className="text-slate-900">{targetPreview.folderName}</strong>
+                      </p>
+                      {selectedFile && (
+                        <p className="truncate">
+                          Nama File: <strong className="text-slate-900">{targetPreview.fileName}</strong>
+                        </p>
+                      )}
+                      {targetPreview.wasSanitized && (
+                        <p className="text-[10px] text-amber-700 font-medium">
+                          Karakter khusus (seperti &ldquo;/&rdquo; atau tanda baca ilegal) otomatis disesuaikan agar valid untuk folder &amp; file Drive.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {formError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{formError}</span>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold shadow-xs hover:shadow transition"
+                  disabled={submitting}
+                  className="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold shadow-xs hover:shadow transition inline-flex items-center gap-2 cursor-pointer disabled:opacity-70"
                 >
-                  {editingEventId ? 'Simpan Perubahan' : 'Jadwalkan Agenda'}
+                  {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {submitting
+                      ? selectedFile
+                        ? 'Mengunggah ke Drive...'
+                        : 'Menyimpan...'
+                      : editingEvent
+                      ? 'Simpan Perubahan'
+                      : 'Jadwalkan Agenda'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -496,7 +912,7 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
               <div className="space-y-1">
                 <h3 className="font-black text-slate-900 text-base">Hapus Agenda Kegiatan?</h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Kegiatan <strong className="text-slate-900">&ldquo;{deleteTarget.name}&rdquo;</strong> akan dihapus dari Kalender Pendidikan.
+                  Kegiatan <strong className="text-slate-900">&ldquo;{deleteTarget.nama_kegiatan}&rdquo;</strong> akan dihapus dari Kalender Pendidikan.
                 </p>
               </div>
             </div>

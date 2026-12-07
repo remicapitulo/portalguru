@@ -508,8 +508,6 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
             <div className="flex items-center gap-2 text-xs font-semibold text-pink-300">
               <FileCheck2 className="w-4 h-4 shrink-0" />
               <span>Sistem 36 Kategori Administrasi Pembelajaran</span>
-              <span aria-hidden="true">·</span>
-              <span>TA {config.academic_year}</span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
               Perangkat Pembelajaran Guru

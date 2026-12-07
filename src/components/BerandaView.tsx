@@ -23,7 +23,7 @@ import {
 import { User, AcademicEvent, SchoolConfig, AppDatabase } from '../types';
 import { NavItem } from './Sidebar';
 import { dbService } from '../db/storage';
-import { isAdminOrKepsek, isTendikOrOBRole } from '../utils/roles';
+import { isTendikOrOBRole, canAccessDataGuru } from '../utils/roles';
 
 interface BerandaViewProps {
   currentUser: User | null;
@@ -131,7 +131,7 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
     groupedEvents[monthKey].push(evt);
   });
 
-  const isAdmin = isAdminOrKepsek(currentUser, config);
+  const hasDataGuruAccess = canAccessDataGuru(currentUser, config);
 
   return (
     <div className="space-y-6 sm:space-y-8 max-w-7xl mx-auto pb-12">
@@ -144,15 +144,11 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6 lg:gap-8">
           {/* Main Greeting & Identity Details */}
           <div className="space-y-3.5 sm:space-y-4 min-w-0 flex-1">
-            {/* Header badges: Portal Tag & Academic Year */}
+            {/* Header badge: Portal Tag */}
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/20 text-sky-200 border border-blue-400/30 text-[11px] sm:text-xs font-semibold">
                 <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 <span>Portal Administrasi Guru</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-slate-200 border border-white/15 text-[11px] sm:text-xs font-medium">
-                <Calendar className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                <span>TA {config.academic_year}</span>
               </span>
             </div>
 
@@ -317,9 +313,9 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-4">
         {/* 1. Total Guru */}
         <div
-          onClick={() => onNavigate(isAdmin ? 'data-guru' : (isTendikOrOB ? 'penilaian' : 'perangkat'))}
+          onClick={() => onNavigate(hasDataGuruAccess ? 'data-guru' : (isTendikOrOB ? 'penilaian' : 'perangkat'))}
           className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-blue-300 hover:shadow-md transition cursor-pointer flex items-center gap-2.5 sm:gap-4 group min-w-0"
-          title={isAdmin ? "Klik untuk membuka daftar lengkap Data Guru" : (isTendikOrOB ? "Buka Penilaian Kinerja" : "Kelola Perangkat Pembelajaran")}
+          title={hasDataGuruAccess ? "Klik untuk membuka daftar lengkap Data Guru" : (isTendikOrOB ? "Buka Penilaian Kinerja" : "Kelola Perangkat Pembelajaran")}
         >
           <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-blue-50 group-hover:bg-blue-100 text-blue-600 flex items-center justify-center font-bold transition shrink-0">
             <Users className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -339,9 +335,9 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
 
         {/* 2. Guru Lengkap (100% 36 slot) */}
         <div
-          onClick={() => onNavigate(isAdmin ? 'data-guru' : (isTendikOrOB ? 'penilaian' : 'perangkat'))}
+          onClick={() => onNavigate(hasDataGuruAccess ? 'data-guru' : (isTendikOrOB ? 'penilaian' : 'perangkat'))}
           className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs hover:border-emerald-300 hover:shadow-md transition cursor-pointer flex items-center gap-2.5 sm:gap-4 group min-w-0"
-          title={isAdmin ? "Klik untuk melihat rekapitulasi kelengkapan berkas guru" : (isTendikOrOB ? "Buka Penilaian Kinerja" : "Kelola Perangkat Pembelajaran")}
+          title={hasDataGuruAccess ? "Klik untuk melihat rekapitulasi kelengkapan berkas guru" : (isTendikOrOB ? "Buka Penilaian Kinerja" : "Kelola Perangkat Pembelajaran")}
         >
           <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-emerald-50 group-hover:bg-emerald-100 text-emerald-600 flex items-center justify-center font-bold transition shrink-0">
             <CheckCircle2 className="w-5 h-5 sm:w-6 sm:h-6" />

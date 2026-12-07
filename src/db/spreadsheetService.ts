@@ -336,12 +336,15 @@ class GoogleSpreadsheetService {
         const mappedEvents: AcademicEvent[] = eventsRes.data.map((evt: any, i: number) => ({
           id: `EVT-SS-${evt.rowIndex || i + 2}`,
           rowIndex: evt.rowIndex || i + 2,
-          tanggal_awal_kegiatan: evt.tanggal_awal_kegiatan ? evt.tanggal_awal_kegiatan.split('T')[0] : '',
-          tanggal_akhir_kegiatan: evt.tanggal_akhir_kegiatan ? evt.tanggal_akhir_kegiatan.split('T')[0] : '',
+          tanggal_awal_kegiatan: evt.tanggal_awal_kegiatan ? String(evt.tanggal_awal_kegiatan).split('T')[0] : '',
+          tanggal_akhir_kegiatan: evt.tanggal_akhir_kegiatan ? String(evt.tanggal_akhir_kegiatan).split('T')[0] : '',
           nama_kegiatan: evt.nama_kegiatan || 'Kegiatan',
           penanggung_jawab: evt.penanggung_jawab || '-',
           proposal: evt.proposal || '',
-          file_id: evt.file_id || ''
+          file_id: evt.file_id || '',
+          proposal_name: evt.proposal_name || '',
+          deskripsi: evt.deskripsi || '',
+          lokasi: evt.lokasi || '',
         }));
 
         dbService.replaceEvents(mappedEvents);
@@ -538,11 +541,32 @@ class GoogleSpreadsheetService {
     }
   }
 
-  // 7. Upload Proposal to Google Drive & update Sheet "event"
+  // 7. Upload Proposal to Google Drive (auto-folder & auto-filename by agenda) & update Sheet "event"
   public async uploadProposalToDrive(
-    dataObj: { rowIndex: number; fileName: string; mimeType: string; base64: string },
+    dataObj: {
+      rowIndex?: number;
+      nama_kegiatan: string;
+      tanggal_awal_kegiatan?: string;
+      tanggal_akhir_kegiatan?: string;
+      penanggung_jawab?: string;
+      deskripsi?: string;
+      lokasi?: string;
+      folder_id?: string;
+      fileName: string;
+      mimeType: string;
+      base64: string;
+    },
     userNip: string
-  ): Promise<{ success: boolean; message: string }> {
+  ): Promise<{
+    success: boolean;
+    message: string;
+    fileUrl?: string;
+    fileId?: string;
+    fileName?: string;
+    folderName?: string;
+    folderId?: string;
+    rowIndex?: number;
+  }> {
     try {
       const res = await fetch(this.getApiUrl(), {
         method: 'POST',
@@ -561,8 +585,68 @@ class GoogleSpreadsheetService {
     }
   }
 
+  // 7b. Save / Update Agenda Event in Sheet "event"
+  public async saveEventToSpreadsheet(
+    eventData: {
+      rowIndex?: number;
+      nama_kegiatan: string;
+      tanggal_awal_kegiatan: string;
+      tanggal_akhir_kegiatan?: string;
+      penanggung_jawab: string;
+      proposal?: string;
+      file_id?: string;
+      deskripsi?: string;
+      lokasi?: string;
+    },
+    userNip: string
+  ): Promise<{ success: boolean; message: string; rowIndex?: number }> {
+    try {
+      const res = await fetch(this.getApiUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'saveEvent',
+          eventData,
+          userNip,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) this.invalidateCache('getEvents');
+      return data;
+    } catch (err: any) {
+      return { success: false, message: 'Gagal menyinkronkan agenda: ' + (err.message || String(err)) };
+    }
+  }
+
+  // 7c. Delete Agenda Event from Sheet "event"
+  public async deleteEventFromSpreadsheet(
+    params: { rowIndex?: number; nama_kegiatan?: string; file_id?: string },
+    userNip: string
+  ): Promise<{ success: boolean; message: string }> {
+    try {
+      const res = await fetch(this.getApiUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'deleteEvent',
+          ...params,
+          userNip,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) this.invalidateCache('getEvents');
+      return data;
+    } catch (err: any) {
+      return { success: false, message: 'Gagal menghapus agenda dari spreadsheet: ' + (err.message || String(err)) };
+    }
+  }
+
   // 8. Delete Proposal from Google Drive & update Sheet "event"
-  public async deleteProposalFromDrive(rowIndex: number, userNip: string): Promise<{
+  public async deleteProposalFromDrive(
+    rowIndex: number,
+    userNip: string,
+    fileId?: string
+  ): Promise<{
     success: boolean;
     message: string;
   }> {
@@ -573,6 +657,7 @@ class GoogleSpreadsheetService {
         body: JSON.stringify({
           action: 'deleteProposal',
           rowIndex,
+          fileId,
           userNip,
         }),
       });

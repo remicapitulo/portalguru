@@ -19,7 +19,7 @@ import { UpdateEflyerView } from './components/UpdateEflyerView';
 import { PenilaianView } from './components/PenilaianView';
 import { KetidakhadiranView } from './components/KetidakhadiranView';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { isAdminOrKepsek, isTendikOrOBRole } from './utils/roles';
+import { isAdminOrKepsek, isTendikOrOBRole, canAccessDataGuru } from './utils/roles';
 
 const VALID_TABS: ReadonlyArray<NavItem | 'report-print'> = [
   'beranda',
@@ -125,6 +125,7 @@ export default function App() {
   const teachers = dbService.getTeachers();
 
   const isAdmin = isAdminOrKepsek(currentUser, db.config);
+  const hasDataGuruAccess = canAccessDataGuru(currentUser, db.config);
   const isTendikOrOB = isTendikOrOBRole(currentUser);
 
   // Persist active tab to localStorage and URL hash so page refresh keeps the active menu
@@ -163,7 +164,11 @@ export default function App() {
 
   // Route-guard: Automatically redirect users back to Beranda if attempting to open restricted menus
   useEffect(() => {
-    if (!isAdmin && (currentTab === 'data-guru' || currentTab === 'db-manager' || currentTab === 'report-print')) {
+    if (!hasDataGuruAccess && (currentTab === 'data-guru' || currentTab === 'report-print')) {
+      setCurrentTab('beranda');
+      return;
+    }
+    if (!isAdmin && currentTab === 'db-manager') {
       setCurrentTab('beranda');
       return;
     }
@@ -171,7 +176,7 @@ export default function App() {
       setCurrentTab('beranda');
       return;
     }
-  }, [isAdmin, isTendikOrOB, currentTab]);
+  }, [isAdmin, hasDataGuruAccess, isTendikOrOB, currentTab]);
 
   return (
     <div className="min-h-screen bg-slate-50 flex antialiased text-slate-900 selection:bg-blue-600 selection:text-white overflow-x-hidden">
@@ -179,7 +184,9 @@ export default function App() {
       <Sidebar
         currentTab={currentTab === 'report-print' ? 'data-guru' : currentTab}
         onSelectTab={(tab) => {
-          if (!isAdmin && (tab === 'data-guru' || tab === 'db-manager')) {
+          if (!hasDataGuruAccess && tab === 'data-guru') {
+            setCurrentTab('beranda');
+          } else if (!isAdmin && tab === 'db-manager') {
             setCurrentTab('beranda');
           } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'jurnal')) {
             setCurrentTab('beranda');
@@ -192,6 +199,7 @@ export default function App() {
         isCollapsed={isDesktopCollapsed}
         onToggleCollapse={() => setIsDesktopCollapsed(!isDesktopCollapsed)}
         role={isAdmin ? 'Administrator' : (currentUser?.role || 'Guru')}
+        canAccessDataGuru={hasDataGuruAccess}
         onLogout={handleLogout}
         logoUrl={db.config.school_logo_url}
         schoolName={db.config.school_name}
@@ -223,14 +231,18 @@ export default function App() {
 
         {/* Dynamic Page Body */}
         <main className="flex-1 p-3.5 sm:p-6 lg:p-8 print:p-0 min-w-0">
-          {(currentTab === 'beranda' || (!isAdmin && (currentTab === 'data-guru' || currentTab === 'db-manager' || currentTab === 'report-print'))) && (
+          {(currentTab === 'beranda' ||
+            (!hasDataGuruAccess && (currentTab === 'data-guru' || currentTab === 'report-print')) ||
+            (!isAdmin && currentTab === 'db-manager')) && (
             <BerandaView
               currentUser={currentUser}
               config={db.config}
               events={db.events}
               db={db}
               onNavigate={(tab) => {
-                if (!isAdmin && (tab === 'data-guru' || tab === 'db-manager')) {
+                if (!hasDataGuruAccess && tab === 'data-guru') {
+                  setCurrentTab('beranda');
+                } else if (!isAdmin && tab === 'db-manager') {
                   setCurrentTab('beranda');
                 } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'jurnal')) {
                   setCurrentTab('beranda');
@@ -246,7 +258,7 @@ export default function App() {
               currentUser={currentUser}
               config={db.config}
               allTeachers={teachers}
-              onOpenReportPrint={isAdmin ? () => setCurrentTab('report-print') : undefined}
+              onOpenReportPrint={hasDataGuruAccess ? () => setCurrentTab('report-print') : undefined}
             />
           )}
 
@@ -305,7 +317,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'data-guru' && isAdmin && (
+          {currentTab === 'data-guru' && hasDataGuruAccess && (
             <DataGuruView
               currentUser={currentUser}
               config={db.config}
@@ -325,7 +337,7 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'report-print' && isAdmin && (
+          {currentTab === 'report-print' && hasDataGuruAccess && (
             <ReportPrintView
               db={db}
               config={db.config}

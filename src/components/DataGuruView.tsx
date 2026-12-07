@@ -21,7 +21,7 @@ import {
 import { User, SchoolConfig, AppDatabase, DocumentType } from '../types';
 import { dbService } from '../db/storage';
 import { spreadsheetService } from '../db/spreadsheetService';
-import { isAdminOrKepsek } from '../utils/roles';
+import { canAccessDataGuru } from '../utils/roles';
 
 interface DataGuruViewProps {
   currentUser: User | null;
@@ -112,7 +112,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
   db,
   onOpenReportPrint,
 }) => {
-  const isAdmin = isAdminOrKepsek(currentUser, config);
+  const isAdmin = canAccessDataGuru(currentUser, config);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeGroupTab, setActiveGroupTab] = useState<'guru' | 'tendik' | 'semua'>('guru');
 
@@ -335,8 +335,6 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
             <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
               <Users className="w-4 h-4 shrink-0" />
               <span>Portal Data Pendidik &amp; Tenaga Kependidikan</span>
-              <span aria-hidden="true">·</span>
-              <span>TA {config.academic_year}</span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
               Data Guru &amp; Rekapitulasi Administrasi

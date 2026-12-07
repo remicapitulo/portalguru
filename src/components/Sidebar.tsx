@@ -17,7 +17,7 @@ import {
   Share2,
   CalendarX
 } from 'lucide-react';
-import { isAdminOrKepsek, isTendikOrOBRole } from '../utils/roles';
+import { isAdminOrKepsek, isTendikOrOBRole, canAccessDataGuru as checkCanAccessDataGuru } from '../utils/roles';
 
 export type NavItem =
   | 'beranda'
@@ -49,6 +49,7 @@ interface SidebarProps {
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
   role?: string;
+  canAccessDataGuru?: boolean;
   onLogout: () => void;
   logoUrl?: string;
   schoolName?: string;
@@ -62,6 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isCollapsed = false,
   onToggleCollapse,
   role = 'Guru',
+  canAccessDataGuru: canAccessDataGuruProp,
   onLogout,
   logoUrl,
   schoolName,
@@ -142,14 +144,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   const isAdmin = isAdminOrKepsek({ role });
+  const hasDataGuruAccess = canAccessDataGuruProp ?? checkCanAccessDataGuru({ role });
 
   // Role: Tendik & OB hanya memiliki akses ke 6 menu:
   // Beranda, Kalender Pendidikan, Suara Guru, Update Eflayer, Daftar Ketidakhadiran, Penilaian Kinerja
   const isTendikOrOB = isTendikOrOBRole({ role });
 
   const visibleMenuItems = menuItems.filter((item) => {
-    // 1. Data Guru & Rekap serta Pengaturan: Hanya untuk Administrator
-    if (item.id === 'data-guru' || item.id === 'db-manager') {
+    // 1. Data Guru & Rekap: Untuk Administrator, Kepala Sekolah, dan Wakasek
+    if (item.id === 'data-guru') {
+      return hasDataGuruAccess;
+    }
+
+    // 2. Pengaturan: Hanya untuk Administrator / Kepala Sekolah
+    if (item.id === 'db-manager') {
       return isAdmin;
     }
 

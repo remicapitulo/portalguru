@@ -190,8 +190,6 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
               <Award className="w-4 h-4 shrink-0" />
               <span>Sistem Penilaian Kinerja Diktendik</span>
               <span aria-hidden="true">·</span>
-              <span>TA {academicYear}</span>
-              <span aria-hidden="true">·</span>
               <span>{semester}</span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white">

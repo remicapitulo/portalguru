@@ -592,8 +592,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
             <div className="flex items-center gap-2 text-xs font-semibold text-fuchsia-300">
               <Share2 className="w-4 h-4 shrink-0" />
               <span>Publikasi Media &amp; Eflayer</span>
-              <span aria-hidden="true">·</span>
-              <span>TA {config.academic_year}</span>
             </div>
 
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white">

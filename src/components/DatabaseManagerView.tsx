@@ -591,6 +591,13 @@ function getOrCreateSheet(sheetName) {
       sheet = ss.insertSheet(sheetName);
       sheet.appendRow(["Nama", "NIP", "Mapel", "Tanggal_Usulan", "Isi_Usulan", "Status"]);
       sheet.getRange("A1:F1").setFontWeight("bold").setBackground("#e2e8f0");
+    } else if (sheetName === "event") {
+      sheet = ss.insertSheet(sheetName);
+      sheet.appendRow([
+        "Tanggal Awal", "Tanggal Selesai", "Nama Kegiatan",
+        "Penanggung Jawab", "Link Proposal", "File ID", "Deskripsi", "Lokasi"
+      ]);
+      sheet.getRange("A1:H1").setFontWeight("bold").setBackground("#e2e8f0");
     } else if (sheetName === "Academic Year") {
       sheet = ss.insertSheet(sheetName);
       sheet.appendRow(["No", "Academic Year", "Folder ID", "Folder Perangkat"]);
@@ -763,6 +770,24 @@ function getUploadRecords() {
 }
 
 // ===== AMBIL DATA AGENDA DARI SHEET "event" =====
+function formatSheetDateISO(val) {
+  if (!val) return "";
+  try {
+    if (Object.prototype.toString.call(val) === "[object Date]" && !isNaN(val.getTime())) {
+      return Utilities.formatDate(val, "Asia/Jakarta", "yyyy-MM-dd");
+    }
+    var s = String(val).trim();
+    if (/^\\d{4}-\\d{2}-\\d{2}/.test(s)) return s.substring(0, 10);
+    var parsed = new Date(s);
+    if (!isNaN(parsed.getTime())) {
+      return Utilities.formatDate(parsed, "Asia/Jakarta", "yyyy-MM-dd");
+    }
+    return s;
+  } catch (e) {
+    return String(val || "");
+  }
+}
+
 function getEventsData() {
   try {
     const ss = getSpreadsheet();
@@ -777,12 +802,14 @@ function getEventsData() {
       if (!row[2]) continue;
       events.push({
         rowIndex: i + 1,
-        tanggal_awal_kegiatan: row[0] ? new Date(row[0]).toISOString() : "",
-        tanggal_akhir_kegiatan: row[1] ? new Date(row[1]).toISOString() : "",
+        tanggal_awal_kegiatan: formatSheetDateISO(row[0]),
+        tanggal_akhir_kegiatan: formatSheetDateISO(row[1]),
         nama_kegiatan: String(row[2] || "").trim(),
         penanggung_jawab: String(row[3] || "-").trim(),
         proposal: String(row[4] || "").trim(),
-        file_id: String(row[5] || "").trim()
+        file_id: String(row[5] || "").trim(),
+        deskripsi: String(row[6] || "").trim(),
+        lokasi: String(row[7] || "").trim()
       });
     }
     return events;
@@ -1148,6 +1175,259 @@ function deletePerangkat(recordId, teacherId, fileName, fileUrl) {
   }
 }
 
+// ===== SANITASI NAMA FOLDER & FILE GOOGLE DRIVE (KALDIK) =====
+// Contoh: "Tahun Ajaran 2026/2027" -> "Tahun Ajaran 2026-2027"
+function sanitizeDriveName(rawName, fallback) {
+  var fb = fallback || "Agenda_Kegiatan";
+  var input = String(rawName || "").trim();
+  if (!input) return fb;
+  var cleaned = input
+    .replace(/[\\/\\\\:*?"<>|\\x00-\\x1F\\x7F]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/\\s+/g, " ")
+    .replace(/^[-.\\s]+|[-.\\s]+$/g, "");
+  if (!cleaned) return fb;
+  if (cleaned.length > 120) {
+    cleaned = cleaned.substring(0, 120).replace(/^[-.\\s]+|[-.\\s]+$/g, "") || fb;
+  }
+  return cleaned;
+}
+
+// ===== UPLOAD FILE PROPOSAL / PANDUAN KALDIK KE GOOGLE DRIVE =====
+// Otomatis membuat folder sesuai nama agenda & menamai file sesuai nama agenda
+function uploadProposalToDrive(dataObj, userNip) {
+  try {
+    if (!dataObj || !dataObj.base64) {
+      return { success: false, message: "Data berkas proposal tidak ditemukan." };
+    }
+
+    var config = getAcademicYearConfig();
+    var rawFolderId = (dataObj.folder_id || config.folderId || "1iW9MXmYQDE7hGZOM8z0JJpQ_QQGcenwS").toString().trim();
+    if (rawFolderId.indexOf("drive.google.com") !== -1) {
+      var m = rawFolderId.match(/folders\\/([a-zA-Z0-9-_]+)/);
+      if (m && m[1]) rawFolderId = m[1];
+    }
+
+    var rootFolder = null;
+    try {
+      rootFolder = rawFolderId ? DriveApp.getFolderById(rawFolderId) : DriveApp.getRootFolder();
+    } catch (eRoot) {
+      rootFolder = DriveApp.getRootFolder();
+    }
+
+    var rawAgendaName = dataObj.nama_kegiatan || dataObj.fileName || "Agenda_Kegiatan";
+    var safeAgendaName = sanitizeDriveName(rawAgendaName, "Agenda_Kegiatan");
+
+    var origName = String(dataObj.fileName || "");
+    var ext = ".pdf";
+    if (origName.lastIndexOf(".") !== -1) {
+      ext = origName.substring(origName.lastIndexOf(".")).toLowerCase();
+    }
+    var finalFileName = safeAgendaName + ext;
+
+    // Buat atau temukan subfolder sesuai nama agenda
+    var agendaFolder = getOrCreateSubFolder(rootFolder, safeAgendaName);
+    var targetFolderId = agendaFolder ? agendaFolder.getId() : rawFolderId;
+
+    // Decode base64 (support data URL maupun raw base64)
+    var rawData = String(dataObj.base64 || "");
+    var contentType = dataObj.mimeType || "application/pdf";
+    var base64Body = rawData;
+    if (rawData.indexOf(";base64,") !== -1) {
+      var parts = rawData.split(";base64,");
+      contentType = parts[0].replace("data:", "") || contentType;
+      base64Body = parts[1];
+    }
+
+    var decodedBytes = Utilities.base64Decode(base64Body);
+    var blob = Utilities.newBlob(decodedBytes, contentType, finalFileName);
+
+    var fileUrl = "";
+    var fileId = "";
+
+    // Metode 1: Drive API v2 jika aktif
+    try {
+      if (typeof Drive !== "undefined" && Drive.Files && Drive.Files.insert) {
+        var meta = {
+          title: finalFileName,
+          mimeType: contentType,
+          parents: targetFolderId ? [{ id: targetFolderId }] : []
+        };
+        var inserted = Drive.Files.insert(meta, blob);
+        fileId = inserted.id || "";
+        fileUrl = inserted.alternateLink || (fileId ? ("https://drive.google.com/file/d/" + fileId + "/view") : "");
+      }
+    } catch (eV2) {
+      console.warn("Drive v2 uploadProposal notice:", eV2);
+    }
+
+    // Metode 2: DriveApp fallback
+    if (!fileUrl) {
+      var uploadedFile = agendaFolder ? agendaFolder.createFile(blob) : DriveApp.createFile(blob);
+      try {
+        uploadedFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (eShare) {}
+      fileId = uploadedFile.getId();
+      fileUrl = uploadedFile.getUrl();
+    } else if (fileId) {
+      try {
+        DriveApp.getFileById(fileId).setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (eShare2) {}
+    }
+
+    // Sinkronkan link & File ID ke Sheet "event"
+    var sheet = getOrCreateSheet("event");
+    var targetRow = Number(dataObj.rowIndex || 0);
+    var lastRow = sheet.getLastRow();
+
+    if (targetRow < 2 || targetRow > lastRow) {
+      var rows = sheet.getDataRange().getValues();
+      var searchTitle = String(dataObj.nama_kegiatan || "").trim().toLowerCase();
+      for (var r = 1; r < rows.length; r++) {
+        if (searchTitle && String(rows[r][2] || "").trim().toLowerCase() === searchTitle) {
+          targetRow = r + 1;
+          break;
+        }
+      }
+    }
+
+    if (targetRow >= 2 && targetRow <= sheet.getLastRow()) {
+      if (dataObj.tanggal_awal_kegiatan) sheet.getRange(targetRow, 1).setValue(dataObj.tanggal_awal_kegiatan);
+      if (dataObj.tanggal_akhir_kegiatan !== undefined) sheet.getRange(targetRow, 2).setValue(dataObj.tanggal_akhir_kegiatan || "");
+      if (dataObj.nama_kegiatan) sheet.getRange(targetRow, 3).setValue(dataObj.nama_kegiatan);
+      if (dataObj.penanggung_jawab) sheet.getRange(targetRow, 4).setValue(dataObj.penanggung_jawab);
+      sheet.getRange(targetRow, 5).setValue(fileUrl);
+      sheet.getRange(targetRow, 6).setValue(fileId);
+      if (dataObj.deskripsi !== undefined) sheet.getRange(targetRow, 7).setValue(dataObj.deskripsi || "");
+      if (dataObj.lokasi !== undefined) sheet.getRange(targetRow, 8).setValue(dataObj.lokasi || "");
+    } else {
+      sheet.appendRow([
+        dataObj.tanggal_awal_kegiatan || "",
+        dataObj.tanggal_akhir_kegiatan || "",
+        dataObj.nama_kegiatan || safeAgendaName,
+        dataObj.penanggung_jawab || userNip || "-",
+        fileUrl,
+        fileId,
+        dataObj.deskripsi || "",
+        dataObj.lokasi || ""
+      ]);
+      targetRow = sheet.getLastRow();
+    }
+
+    return {
+      success: true,
+      message: "File tersimpan di folder Drive \\"" + safeAgendaName + "\\" dengan nama \\"" + finalFileName + "\\"",
+      fileUrl: fileUrl,
+      fileId: fileId,
+      fileName: finalFileName,
+      folderName: safeAgendaName,
+      folderId: targetFolderId,
+      rowIndex: targetRow
+    };
+  } catch (err) {
+    return { success: false, message: "Gagal upload file proposal: " + err.toString() };
+  }
+}
+
+function saveEventToSheet(eventData) {
+  try {
+    if (!eventData || !eventData.nama_kegiatan) {
+      return { success: false, message: "Nama kegiatan wajib diisi." };
+    }
+    var sheet = getOrCreateSheet("event");
+    var targetRow = Number(eventData.rowIndex || 0);
+    var lastRow = sheet.getLastRow();
+
+    if (targetRow >= 2 && targetRow <= lastRow) {
+      sheet.getRange(targetRow, 1).setValue(eventData.tanggal_awal_kegiatan || "");
+      sheet.getRange(targetRow, 2).setValue(eventData.tanggal_akhir_kegiatan || "");
+      sheet.getRange(targetRow, 3).setValue(eventData.nama_kegiatan);
+      sheet.getRange(targetRow, 4).setValue(eventData.penanggung_jawab || "-");
+      if (eventData.proposal !== undefined) sheet.getRange(targetRow, 5).setValue(eventData.proposal || "");
+      if (eventData.file_id !== undefined) sheet.getRange(targetRow, 6).setValue(eventData.file_id || "");
+      if (eventData.deskripsi !== undefined) sheet.getRange(targetRow, 7).setValue(eventData.deskripsi || "");
+      if (eventData.lokasi !== undefined) sheet.getRange(targetRow, 8).setValue(eventData.lokasi || "");
+    } else {
+      sheet.appendRow([
+        eventData.tanggal_awal_kegiatan || "",
+        eventData.tanggal_akhir_kegiatan || "",
+        eventData.nama_kegiatan,
+        eventData.penanggung_jawab || "-",
+        eventData.proposal || "",
+        eventData.file_id || "",
+        eventData.deskripsi || "",
+        eventData.lokasi || ""
+      ]);
+      targetRow = sheet.getLastRow();
+    }
+
+    return { success: true, rowIndex: targetRow, message: "Agenda kalender berhasil disimpan ke spreadsheet." };
+  } catch (err) {
+    return { success: false, message: "Gagal menyimpan agenda: " + err.toString() };
+  }
+}
+
+function deleteEventFromSheet(rowIndex, namaKegiatan, fileId) {
+  try {
+    if (fileId) {
+      try {
+        DriveApp.getFileById(String(fileId).trim()).setTrashed(true);
+      } catch (eTrash) {}
+    }
+    var ss = getSpreadsheet();
+    var sheet = ss.getSheetByName("event");
+    if (!sheet) return { success: true, message: "Sheet event belum ada." };
+
+    var targetRow = Number(rowIndex || 0);
+    if (targetRow >= 2 && targetRow <= sheet.getLastRow()) {
+      var rowFileId = String(sheet.getRange(targetRow, 6).getValue() || "").trim();
+      if (rowFileId && rowFileId !== String(fileId || "").trim()) {
+        try { DriveApp.getFileById(rowFileId).setTrashed(true); } catch (e2) {}
+      }
+      sheet.deleteRow(targetRow);
+      return { success: true, message: "Agenda berhasil dihapus dari spreadsheet." };
+    }
+
+    if (namaKegiatan) {
+      var rows = sheet.getDataRange().getValues();
+      var search = String(namaKegiatan).trim().toLowerCase();
+      for (var i = rows.length - 1; i >= 1; i--) {
+        if (String(rows[i][2] || "").trim().toLowerCase() === search) {
+          sheet.deleteRow(i + 1);
+          return { success: true, message: "Agenda berhasil dihapus dari spreadsheet." };
+        }
+      }
+    }
+    return { success: true, message: "Agenda sudah dihapus." };
+  } catch (err) {
+    return { success: false, message: "Gagal menghapus agenda: " + err.toString() };
+  }
+}
+
+function deleteProposalFromDrive(rowIndex, userNip, fileId) {
+  try {
+    var targetFileId = String(fileId || "").trim();
+    var ss = getSpreadsheet();
+    var sheet = ss.getSheetByName("event");
+    var r = Number(rowIndex || 0);
+    if (sheet && r >= 2 && r <= sheet.getLastRow()) {
+      if (!targetFileId) {
+        targetFileId = String(sheet.getRange(r, 6).getValue() || "").trim();
+      }
+      sheet.getRange(r, 5).setValue("");
+      sheet.getRange(r, 6).setValue("");
+    }
+    if (targetFileId) {
+      try {
+        DriveApp.getFileById(targetFileId).setTrashed(true);
+      } catch (eTrash) {}
+    }
+    return { success: true, message: "Lampiran proposal berhasil dihapus." };
+  } catch (err) {
+    return { success: false, message: "Gagal menghapus lampiran: " + err.toString() };
+  }
+}
+
 // ===== API ROUTER (GET & POST) =====
 function doGet(e) {
   try {
@@ -1239,6 +1519,14 @@ function doPost(e) {
       result = updateUserInSheet(requestData.userData);
     } else if (action === "deleteUser") {
       result = deleteUserFromSheet(requestData.nip);
+    } else if (action === "uploadProposal") {
+      result = uploadProposalToDrive(requestData.dataObj, requestData.userNip);
+    } else if (action === "deleteProposal") {
+      result = deleteProposalFromDrive(requestData.rowIndex, requestData.userNip, requestData.fileId);
+    } else if (action === "saveEvent") {
+      result = saveEventToSheet(requestData.eventData);
+    } else if (action === "deleteEvent") {
+      result = deleteEventFromSheet(requestData.rowIndex, requestData.nama_kegiatan, requestData.file_id);
     } else if (action === "addUsulan") {
       result = addUsulanToSheet(requestData.userNip, requestData.isiUsulan);
     } else if (action === "deleteUsulan") {

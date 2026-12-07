@@ -342,6 +342,7 @@ export const KetidakhadiranView: React.FC<KetidakhadiranViewProps> = ({
   const [formBukti, setFormBukti] = useState<string>('');
   const [formFile, setFormFile] = useState<File | null>(null);
   const [formAdaSurat, setFormAdaSurat] = useState<'Ada Surat' | 'Tidak Ada'>('Tidak Ada');
+  const [formFileError, setFormFileError] = useState<string | null>(null);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<KetidakhadiranItem | null>(null);
@@ -742,12 +743,19 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormFileError(null);
     if (!formNip) {
       setFeedback({ type: 'error', message: 'Silakan pilih guru terlebih dahulu.' });
       return;
     }
     if (!formKeterangan.trim()) {
       setFeedback({ type: 'error', message: 'Keterangan/alasan ketidakhadiran wajib diisi.' });
+      return;
+    }
+    if (formAdaSurat === 'Ada Surat' && !formFile && !formBukti.trim()) {
+      const msg = 'Anda memilih "Ada Surat", silakan unggah berkas bukti surat keterangan terlebih dahulu.';
+      setFormFileError(msg);
+      setFeedback({ type: 'error', message: msg });
       return;
     }
 
@@ -761,12 +769,12 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
     setFeedback(null);
 
     try {
-      let finalBuktiUrl = formBukti.trim();
-      let finalBuktiName = formFile ? formFile.name : '';
+      let finalBuktiUrl = formAdaSurat === 'Ada Surat' ? formBukti.trim() : '';
+      let finalBuktiName = formAdaSurat === 'Ada Surat' && formFile ? formFile.name : '';
       let fileDataPayload: { name: string; data: string } | undefined = undefined;
 
-      // Jika ada file bukti yang diunggah
-      if (formFile) {
+      // Jika status Ada Surat dan ada file bukti yang diunggah
+      if (formAdaSurat === 'Ada Surat' && formFile) {
         setIsUploadingFile(true);
         try {
           const base64Data = await new Promise<string>((resolve, reject) => {
@@ -838,6 +846,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
       setFormKelas('');
       setFormBukti('');
       setFormFile(null);
+      setFormFileError(null);
       setFormAdaSurat('Tidak Ada');
       if (fileInputRef.current) fileInputRef.current.value = '';
       setActiveTab('daftar');
@@ -1108,7 +1117,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
 
     autoTable(doc, {
       startY: titleY + 9,
-      head: [['No', 'Tanggal', 'Nama Guru / Tendik', 'Mapel', 'Jenis', 'Ada Surat', 'Keterangan / Alasan', 'Guru Pengganti (Inval)', 'Status']],
+      head: [['No', 'Tanggal', 'Nama Guru / Tendik', 'Mapel', 'Jenis', 'Ada Surat', 'Keterangan / Alasan', 'Guru Pengganti', 'Status']],
       body: rows,
       theme: 'grid',
       styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [15, 23, 42] },
@@ -1155,8 +1164,8 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="px-3 py-1 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-400/30">
-                Menu Utama Portal Guru
+              <span className="px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-300 border border-rose-400/30">
+                Layanan Presensi &amp; Perizinan Guru
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/10 text-slate-300">
                 Periode Bulan {NAMA_BULAN[new Date().getMonth()]} {new Date().getFullYear()}
@@ -1447,18 +1456,18 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
           {/* DESKTOP TABLE VIEW (Tampil pada layar md ke atas) */}
           <div className="hidden md:block bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[1080px]">
+              <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-extrabold uppercase text-slate-600 tracking-wider">
-                    <th className="py-3.5 px-4 w-12 text-center">No</th>
-                    <th className="py-3.5 px-4 min-w-[140px] whitespace-nowrap">Tanggal</th>
-                    <th className="py-3.5 px-4 min-w-[220px]">Nama Guru / Tendik</th>
-                    <th className="py-3.5 px-4 w-28 text-center whitespace-nowrap">Jenis</th>
-                    <th className="py-3.5 px-4 min-w-[180px]">Keterangan / Alasan</th>
-                    <th className="py-3.5 px-4 w-36 text-center whitespace-nowrap">Ada Surat?</th>
-                    <th className="py-3.5 px-4 min-w-[180px] whitespace-nowrap">Guru Pengganti (Inval)</th>
-                    <th className="py-3.5 px-4 w-32 text-center whitespace-nowrap">Status</th>
-                    <th className="py-3.5 px-4 w-36 text-center sticky right-0 bg-slate-100/95 sm:bg-slate-100 z-10 border-l border-slate-200 shadow-[-4px_0_8px_rgba(0,0,0,0.03)] whitespace-nowrap">
+                    <th className="py-3.5 px-2.5 w-10 text-center">No</th>
+                    <th className="py-3.5 px-3 whitespace-nowrap">Tanggal</th>
+                    <th className="py-3.5 px-3 min-w-[175px]">Nama Guru / Tendik</th>
+                    <th className="py-3.5 px-2.5 text-center whitespace-nowrap">Jenis</th>
+                    <th className="py-3.5 px-3 min-w-[140px]">Keterangan / Alasan</th>
+                    <th className="py-3.5 px-2.5 text-center whitespace-nowrap">Ada Surat?</th>
+                    <th className="py-3.5 px-3 min-w-[130px] whitespace-nowrap">Guru Pengganti</th>
+                    <th className="py-3.5 px-3 text-center whitespace-nowrap">Status</th>
+                    <th className="py-3.5 px-3 text-center bg-slate-50/80 border-l border-slate-200/70 whitespace-nowrap">
                       Aksi
                     </th>
                   </tr>
@@ -1476,8 +1485,8 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
 
                       return (
                         <tr key={`${item.id || 'kth'}-${index}`} className="hover:bg-slate-50/80 transition-colors group">
-                          <td className="py-3.5 px-4 text-center font-bold text-slate-400">{index + 1}</td>
-                          <td className="py-3.5 px-4 font-mono font-medium text-slate-700 whitespace-nowrap">
+                          <td className="py-3.5 px-2.5 text-center font-bold text-slate-400">{index + 1}</td>
+                          <td className="py-3.5 px-3 font-mono font-medium text-slate-700 whitespace-nowrap">
                             {isSingleDay ? (
                               <span className="font-semibold text-slate-800">{item.tanggal_awal}</span>
                             ) : (
@@ -1487,23 +1496,23 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                               </div>
                             )}
                           </td>
-                          <td className="py-3.5 px-4 min-w-[220px]">
-                            <strong className="block font-bold text-slate-900 text-[13px] leading-snug whitespace-nowrap">
+                          <td className="py-3.5 px-3 min-w-[175px]">
+                            <strong className="block font-bold text-slate-900 text-[13px] leading-snug">
                               {item.nama}
                             </strong>
-                            <div className="text-[11px] text-slate-500 font-mono mt-0.5 whitespace-nowrap flex items-center gap-1.5">
+                            <div className="text-[11px] text-slate-500 font-mono mt-0.5 flex flex-wrap items-center gap-x-1.5">
                               <span>NIP: {item.nip}</span>
                               {item.mapel && <span className="text-slate-400 font-sans">• {item.mapel}</span>}
                             </div>
                           </td>
-                          <td className="py-3.5 px-4 text-center">
+                          <td className="py-3.5 px-2.5 text-center whitespace-nowrap">
                             <span
                               className={`inline-block px-2.5 py-1 rounded-full text-[10.5px] font-bold border ${colorInfo.bg} ${colorInfo.text} ${colorInfo.border}`}
                             >
                               {item.jenis}
                             </span>
                           </td>
-                          <td className="py-3.5 px-4 max-w-xs">
+                          <td className="py-3.5 px-3 max-w-[210px]">
                             <p className="line-clamp-2 leading-relaxed text-slate-700">{item.keterangan || '-'}</p>
                             {item.kelas_terdampak && (
                               <div className="mt-1">
@@ -1514,13 +1523,13 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                             )}
                           </td>
                           {/* KOLOM ADA SURAT / TIDAK (Hanya 1 link bukti di kolom ini) */}
-                          <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                          <td className="py-3.5 px-2.5 text-center whitespace-nowrap">
                             {hasSurat ? (
                               item.surat_bukti_url ? (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenBukti(item.surat_bukti_url, item.surat_bukti_name)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 transition-all shadow-2xs cursor-pointer group active:scale-95"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 transition-all shadow-2xs cursor-pointer group active:scale-95"
                                   title={item.surat_bukti_name ? `Buka berkas file: ${item.surat_bukti_name}` : "Klik untuk buka berkas bukti surat"}
                                 >
                                   <FileCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -1545,34 +1554,34 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                               </span>
                             )}
                           </td>
-                          <td className="py-3.5 px-4">
+                          <td className="py-3.5 px-3">
                             {item.inval_guru ? (
                               <span className="font-semibold text-slate-800 flex items-center gap-1">
                                 <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                                 <span>{item.inval_guru}</span>
                               </span>
                             ) : (
-                              <span className="text-slate-400 italic">Tidak ada inval</span>
+                              <span className="text-slate-400 italic">Tidak ada</span>
                             )}
                           </td>
-                          <td className="py-3.5 px-4 text-center">
+                          <td className="py-3.5 px-3 text-center whitespace-nowrap">
                             {hasFullAccess ? (
                               <button
                                 type="button"
                                 onClick={() => handleOpenStatusModal(item)}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition hover:opacity-90 shadow-2xs cursor-pointer ${statusInfo.bg}`}
+                                className={`inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border transition hover:opacity-90 shadow-2xs cursor-pointer whitespace-nowrap ${statusInfo.bg}`}
                                 title="Klik untuk verifikasi status dan kelengkapan surat"
                               >
                                 <span>{item.status}</span>
                                 <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
                               </button>
                             ) : (
-                              <span className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${statusInfo.bg}`}>
+                              <span className={`inline-block px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${statusInfo.bg}`}>
                                 {statusInfo.text}
                               </span>
                             )}
                           </td>
-                          <td className="py-3.5 px-4 text-center sticky right-0 bg-white/95 sm:bg-white z-10 border-l border-slate-100 shadow-[-4px_0_8px_rgba(0,0,0,0.03)] group-hover:bg-slate-50/95">
+                          <td className="py-3.5 px-3 text-center border-l border-slate-100 whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1.5">
                               {canEdit && (
                                 <button
@@ -2033,137 +2042,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
               </div>
             </div>
 
-            {/* 6. Upload Bukti Surat Keterangan (Opsional) */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  Unggah Berkas Bukti Surat Keterangan (Opsional)
-                  <span className="text-[11px] font-normal text-slate-500 ml-1.5">(Upload berkas, bukan link tautan)</span>
-                </label>
-                <a
-                  href={FOLDER_BUKTI_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2.5 py-1 rounded-lg transition shadow-2xs group"
-                  title="Buka Folder Penyimpanan Berkas Bukti di Google Drive: 1ZTKm6dMUSM57Q1NNmgLtYUQiZosigpjt"
-                >
-                  <FolderOpen className="w-3.5 h-3.5 text-purple-600 group-hover:scale-110 transition-transform" />
-                  <span>Buka Folder Drive</span>
-                  <ExternalLink className="w-3 h-3 text-purple-400 group-hover:text-purple-700" />
-                </a>
-              </div>
-
-              {/* Single File Input */}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files && e.target.files[0]) {
-                    const file = e.target.files[0];
-                    if (file.size > 15 * 1024 * 1024) {
-                      setFeedback({ type: 'error', message: 'Ukuran file melebihi batas 15MB.' });
-                      return;
-                    }
-                    setFormFile(file);
-                    setFormAdaSurat('Ada Surat');
-                    setFeedback(null);
-                  }
-                }}
-              />
-
-              {/* Upload Dropzone / File Card */}
-              {!formFile ? (
-                <div
-                  onClick={() => fileInputRef.current?.click()}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDragging(false);
-                    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-                      const file = e.dataTransfer.files[0];
-                      if (file.size > 15 * 1024 * 1024) {
-                        setFeedback({ type: 'error', message: 'Ukuran file melebihi batas 15MB.' });
-                        return;
-                      }
-                      setFormFile(file);
-                      setFormAdaSurat('Ada Surat');
-                      setFeedback(null);
-                    }
-                  }}
-                  className={`border-2 border-dashed rounded-2xl p-5 text-center cursor-pointer transition-all group ${
-                    isDragging
-                      ? 'border-rose-500 bg-rose-50/70 scale-[1.01]'
-                      : 'border-slate-200 hover:border-rose-400 bg-slate-50/70 hover:bg-rose-50/30'
-                  }`}
-                >
-                  <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 shadow-2xs mx-auto flex items-center justify-center text-slate-400 group-hover:text-rose-600 group-hover:border-rose-300 transition-colors">
-                    <FileUp className="w-6 h-6" />
-                  </div>
-                  <div className="mt-2.5 space-y-1">
-                    <p className="text-xs font-bold text-slate-700 group-hover:text-rose-700">
-                      Klik atau seret file ke sini untuk mengunggah Berkas Bukti
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      Format: PDF, Foto/Gambar (JPG, PNG), atau DOCX (Maksimal 15 MB).
-                    </p>
-                  </div>
-                  <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10.5px] font-semibold bg-white border border-slate-200 text-slate-600 shadow-2xs">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>Tersimpan otomatis di Google Drive: <code className="font-mono text-purple-700 font-bold">{FOLDER_BUKTI_ID}</code></span>
-                  </div>
-                </div>
-              ) : (
-                <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 flex items-center justify-between gap-3 shadow-2xs">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-11 h-11 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <strong className="block text-xs font-bold text-slate-900 truncate">
-                        {formFile.name}
-                      </strong>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5">
-                        <span className="font-mono font-medium">{(formFile.size / 1024).toFixed(1)} KB</span>
-                        <span>•</span>
-                        <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Siap diunggah ke Google Drive ({FOLDER_BUKTI_ID})
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-purple-700 hover:bg-purple-100 rounded-lg transition cursor-pointer"
-                    >
-                      Ganti File
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormFile(null);
-                        if (fileInputRef.current) fileInputRef.current.value = '';
-                      }}
-                      className="p-1.5 text-rose-600 hover:bg-rose-100 rounded-lg transition cursor-pointer"
-                      title="Batalkan berkas ini"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 7. Status Kelengkapan Berkas Surat (Ada Surat / Tidak Ada) */}
+            {/* 6. Status Kelengkapan Berkas Surat (Ada Surat / Tidak Ada) - Di atas unggahan */}
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
               <label className="block text-xs font-bold text-slate-800">
                 Status Kelengkapan Surat Fisik / Berkas Resmi <span className="text-rose-500">*</span>
@@ -2171,9 +2050,12 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setFormAdaSurat('Ada Surat')}
+                  onClick={() => {
+                    setFormAdaSurat('Ada Surat');
+                    setFormFileError(null);
+                  }}
                   className={`py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    formAdaSurat === 'Ada Surat' || Boolean(formFile)
+                    formAdaSurat === 'Ada Surat'
                       ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
@@ -2183,9 +2065,15 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFormAdaSurat('Tidak Ada')}
+                  onClick={() => {
+                    setFormAdaSurat('Tidak Ada');
+                    setFormFile(null);
+                    setFormBukti('');
+                    setFormFileError(null);
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                  }}
                   className={`py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    formAdaSurat === 'Tidak Ada' && !formFile
+                    formAdaSurat === 'Tidak Ada'
                       ? 'bg-slate-700 text-white border-slate-800 shadow-xs'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
@@ -2195,6 +2083,152 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                 </button>
               </div>
             </div>
+
+            {/* 7. Upload Bukti Surat Keterangan (Hanya tampil & wajib jika memilih Ada Surat) */}
+            {formAdaSurat === 'Ada Surat' && (
+              <div className="space-y-2 animate-in fade-in duration-150">
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Unggah Berkas Bukti Surat Keterangan <span className="text-rose-500">*</span>
+                    <span className="text-[11px] font-medium text-rose-600 ml-1.5">(Wajib diisi)</span>
+                  </label>
+                  <a
+                    href={FOLDER_BUKTI_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-200 px-2.5 py-1 rounded-lg transition shadow-2xs group"
+                    title="Buka Folder Penyimpanan Berkas Bukti di Google Drive: 1ZTKm6dMUSM57Q1NNmgLtYUQiZosigpjt"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-purple-600 group-hover:scale-110 transition-transform" />
+                    <span>Buka Folder Drive</span>
+                    <ExternalLink className="w-3 h-3 text-purple-400 group-hover:text-purple-700" />
+                  </a>
+                </div>
+
+                {/* Single File Input */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files[0]) {
+                      const file = e.target.files[0];
+                      if (file.size > 15 * 1024 * 1024) {
+                        setFormFileError('Ukuran file melebihi batas 15MB.');
+                        setFeedback({ type: 'error', message: 'Ukuran file melebihi batas 15MB.' });
+                        return;
+                      }
+                      setFormFile(file);
+                      setFormAdaSurat('Ada Surat');
+                      setFormFileError(null);
+                      setFeedback(null);
+                    }
+                  }}
+                />
+
+                {/* Upload Dropzone / File Card */}
+                {!formFile ? (
+                  <div
+                    onClick={() => fileInputRef.current?.click()}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+                        const file = e.dataTransfer.files[0];
+                        if (file.size > 15 * 1024 * 1024) {
+                          setFormFileError('Ukuran file melebihi batas 15MB.');
+                          setFeedback({ type: 'error', message: 'Ukuran file melebihi batas 15MB.' });
+                          return;
+                        }
+                        setFormFile(file);
+                        setFormAdaSurat('Ada Surat');
+                        setFormFileError(null);
+                        setFeedback(null);
+                      }
+                    }}
+                    className={`border-2 border-dashed rounded-2xl p-5 text-center cursor-pointer transition-all group ${
+                      isDragging
+                        ? 'border-rose-500 bg-rose-50/70 scale-[1.01]'
+                        : formFileError
+                        ? 'border-rose-400 bg-rose-50/40'
+                        : 'border-slate-200 hover:border-rose-400 bg-slate-50/70 hover:bg-rose-50/30'
+                    }`}
+                  >
+                    <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 shadow-2xs mx-auto flex items-center justify-center text-slate-400 group-hover:text-rose-600 group-hover:border-rose-300 transition-colors">
+                      <FileUp className="w-6 h-6" />
+                    </div>
+                    <div className="mt-2.5 space-y-1">
+                      <p className="text-xs font-bold text-slate-700 group-hover:text-rose-700">
+                        Klik atau seret file ke sini untuk mengunggah Berkas Bukti
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Format: PDF, Foto/Gambar (JPG, PNG), atau DOCX (Maksimal 15 MB).
+                      </p>
+                    </div>
+                    <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10.5px] font-semibold bg-white border border-slate-200 text-slate-600 shadow-2xs">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                      <span>Tersimpan otomatis di Google Drive: <code className="font-mono text-purple-700 font-bold">{FOLDER_BUKTI_ID}</code></span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 flex items-center justify-between gap-3 shadow-2xs">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-purple-600 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
+                        <FileText className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <strong className="block text-xs font-bold text-slate-900 truncate">
+                          {formFile.name}
+                        </strong>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                          <span className="font-mono font-medium">{(formFile.size / 1024).toFixed(1)} KB</span>
+                          <span>•</span>
+                          <span className="text-emerald-700 font-semibold flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Siap diunggah ke Google Drive ({FOLDER_BUKTI_ID})
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-purple-700 hover:bg-purple-100 rounded-lg transition cursor-pointer"
+                      >
+                        Ganti File
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormFile(null);
+                          setFormFileError(null);
+                          if (fileInputRef.current) fileInputRef.current.value = '';
+                        }}
+                        className="p-1.5 text-rose-600 hover:bg-rose-100 rounded-lg transition cursor-pointer"
+                        title="Batalkan berkas ini"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {formFileError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{formFileError}</span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Tombol Simpan */}
             <div className="pt-3 flex items-center justify-between gap-3 border-t border-slate-100">
@@ -2219,12 +2253,12 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                 ) : submitting ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Menyimpan &amp; Sinkronisasi...</span>
+                    <span>Mengirim Ajuan...</span>
                   </>
                 ) : (
                   <>
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>Kirim &amp; Simpan ke Database</span>
+                    <span>Kirim Ajuan</span>
                   </>
                 )}
               </button>
@@ -2467,7 +2501,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
                     <th className="py-2.5 px-2.5 border border-slate-300 text-center w-20 whitespace-nowrap">Jenis</th>
                     <th className="py-2.5 px-2.5 border border-slate-300 text-center w-24 whitespace-nowrap">Ada Surat</th>
                     <th className="py-2.5 px-4 border border-slate-300 min-w-[260px]">Keterangan / Alasan</th>
-                    <th className="py-2.5 px-3 border border-slate-300 w-36 text-center whitespace-nowrap">Inval (Guru Pengganti)</th>
+                    <th className="py-2.5 px-3 border border-slate-300 w-36 text-center whitespace-nowrap">Guru Pengganti</th>
                     <th className="py-2.5 px-3 border border-slate-300 text-center w-24 whitespace-nowrap">Status</th>
                   </tr>
                 </thead>
