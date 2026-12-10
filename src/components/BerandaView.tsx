@@ -18,7 +18,8 @@ import {
   CalendarX,
   GraduationCap,
   Vote,
-  ExternalLink
+  ExternalLink,
+  Share2
 } from 'lucide-react';
 import { User, AcademicEvent, SchoolConfig, AppDatabase } from '../types';
 import { NavItem } from './Sidebar';
@@ -31,6 +32,7 @@ interface BerandaViewProps {
   events: AcademicEvent[];
   db: AppDatabase;
   onNavigate: (tab: NavItem) => void;
+  onOpenPerizinan?: () => void;
   onOpenUploadModal?: () => void;
 }
 
@@ -40,6 +42,7 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
   events,
   db,
   onNavigate,
+  onOpenPerizinan,
 }) => {
   const [eventFilterMode, setEventFilterMode] = useState<'h30' | 'all'>('h30');
 
@@ -185,35 +188,57 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
             </div>
 
             <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed font-normal max-w-xl">
-              Pusat kendali mandiri berkas perangkat kurikulum merdeka, jurnal KBM harian, dan agenda sekolah secara teratur, tertib, dan transparan.
+              Pusat kendali mandiri berkas perangkat kurikulum merdeka, nilai rata-rata murid, dan agenda sekolah secara teratur, tertib, dan transparan.
             </p>
 
             {/* Action Buttons */}
             <div className="flex flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5 pt-1">
+              <button
+                onClick={() => onNavigate('eflayer')}
+                className="px-4 py-2.5 rounded-xl bg-white text-blue-950 hover:bg-sky-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px] whitespace-nowrap"
+                title="Buka Menu Update Eflayer"
+              >
+                <Share2 className="w-4 h-4 text-fuchsia-600 shrink-0" />
+                <span>Eflayer</span>
+              </button>
+
               {isTendikOrOB ? (
                 <button
                   onClick={() => onNavigate('penilaian')}
-                  className="px-4 py-2.5 rounded-xl bg-white text-purple-950 hover:bg-purple-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px] whitespace-nowrap"
+                  className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer whitespace-nowrap"
                 >
-                  <Award className="w-4 h-4 text-purple-700 shrink-0" />
-                  <span>Lihat Penilaian Kinerja</span>
+                  <Award className="w-4 h-4 text-purple-300 shrink-0" />
+                  <span>Penilaian Kinerja</span>
                 </button>
               ) : (
                 <button
                   onClick={() => onNavigate('perangkat')}
-                  className="px-4 py-2.5 rounded-xl bg-white text-blue-950 hover:bg-sky-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px] whitespace-nowrap"
+                  className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer whitespace-nowrap"
+                  title="Buka Menu Perangkat Pembelajaran"
                 >
-                  <FileCheck2 className="w-4 h-4 text-blue-700 shrink-0" />
-                  <span>Kelola Perangkat Pembelajaran</span>
+                  <FileCheck2 className="w-4 h-4 text-sky-300 shrink-0" />
+                  <span>Perangkat</span>
                 </button>
               )}
 
               <button
-                onClick={() => onNavigate('kaldik')}
+                onClick={() => {
+                  if (onOpenPerizinan) {
+                    onOpenPerizinan();
+                  } else {
+                    try {
+                      localStorage.setItem('portal_guru_ketidakhadiran_subtab', 'form');
+                    } catch {
+                      // Ignore storage errors
+                    }
+                    onNavigate('ketidakhadiran');
+                  }
+                }}
                 className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer whitespace-nowrap"
+                title="Buka Menu Ajukan Izin / Sakit"
               >
-                <Calendar className="w-4 h-4 text-sky-300 shrink-0" />
-                <span>Kalender Pendidikan</span>
+                <CalendarX className="w-4 h-4 text-rose-300 shrink-0" />
+                <span>Perizinan</span>
               </button>
 
               <a

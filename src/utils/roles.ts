@@ -112,6 +112,10 @@ export function canAccessDataGuru(user?: Partial<User> | null, config?: Partial<
   return isAdminOrKepsek(user, config) || isWakasekRole(user, config);
 }
 
+export function canAccessRekomendasi(user?: Partial<User> | null, config?: Partial<SchoolConfig> | null): boolean {
+  return isAdminOrKepsek(user, config) || isWakasekRole(user, config);
+}
+
 export function isTendikOrOBRole(user?: Partial<User> | null): boolean {
   if (!user) return false;
   const roleLower = String(user.role || '').trim().toLowerCase();

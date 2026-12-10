@@ -201,6 +201,10 @@ class FlexibleDatabaseService {
               parsed.users = uniqueUsers;
               needsResave = true;
             }
+
+            if (this.sanitizeCrossUserAliases(parsed.users)) {
+              needsResave = true;
+            }
           }
 
           if (needsResave) {
@@ -218,6 +222,77 @@ class FlexibleDatabaseService {
       console.error('Failed to load database from localStorage, initializing defaults', e);
     }
     return JSON.parse(JSON.stringify(initialDatabase));
+  }
+
+  private sanitizeCrossUserAliases(users: User[]): boolean {
+    if (!Array.isArray(users) || users.length === 0) return false;
+    const primaryNipOwner = new Map<string, string>();
+    for (const u of users) {
+      const cleanNip = (u.nip || '').replace(/^T-|^USR-/i, '').trim().toLowerCase();
+      if (cleanNip && cleanNip !== 'admin') {
+        primaryNipOwner.set(cleanNip, u.id || cleanNip);
+      }
+    }
+
+    let changed = false;
+    for (const u of users) {
+      if (!Array.isArray(u.nip_aliases) || u.nip_aliases.length === 0) continue;
+      const selfCleanNip = (u.nip || '').replace(/^T-|^USR-/i, '').trim().toLowerCase();
+      const selfOwnerId = u.id || selfCleanNip;
+      const filtered = u.nip_aliases.filter((alias) => {
+        const cleanAlias = (alias || '').replace(/^T-|^USR-/i, '').trim().toLowerCase();
+        const owner = primaryNipOwner.get(cleanAlias);
+        if (owner && owner !== selfOwnerId) {
+          return false;
+        }
+        return true;
+      });
+      if (filtered.length !== u.nip_aliases.length) {
+        u.nip_aliases = filtered;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private isNameMatchStrict(recName?: string, teacherName?: string): boolean {
+    if (!recName || !teacherName) return false;
+    const cleanRec = recName.toLowerCase().replace(/[^a-z]/g, '');
+    const cleanTeacher = teacherName.toLowerCase().replace(/[^a-z]/g, '');
+    if (cleanRec && cleanTeacher && cleanRec === cleanTeacher) return true;
+
+    const titles = new Set([
+      'spd', 'mpd', 'ssos', 'shum', 'skom', 'sor', 'ssi', 'sag', 'si',
+      'spdi', 'mpdi', 'sgeo', 'st', 'se', 'mm', 'dra', 'drs', 'dr', 'hj'
+    ]);
+    const tokenize = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length > 1 && !titles.has(w));
+
+    const rTokens = tokenize(recName);
+    const tTokens = tokenize(teacherName);
+    if (rTokens.length === 0 || tTokens.length === 0) return false;
+    if (rTokens.join('') === tTokens.join('')) return true;
+    const common = rTokens.filter((w) => tTokens.includes(w));
+    if (common.length >= 2) return true;
+    return common.length === 1 && (rTokens.length === 1 || tTokens.length === 1);
+  }
+
+  private getOtherPrimaryNipSet(teacher?: User): Set<string> {
+    const selfClean = (teacher?.nip || '').replace(/^T-|^USR-/i, '').trim().toLowerCase();
+    const otherNips = new Set<string>();
+    for (const u of this.db.users || []) {
+      if (!u || !u.nip) continue;
+      if (teacher && (u.id === teacher.id || u.nip === teacher.nip)) continue;
+      const cleanNip = u.nip.replace(/^T-|^USR-/i, '').trim().toLowerCase();
+      if (cleanNip && cleanNip !== 'admin' && cleanNip !== selfClean) {
+        otherNips.add(cleanNip);
+      }
+    }
+    return otherNips;
   }
 
   private invalidateProgressCaches() {
@@ -361,6 +436,7 @@ class FlexibleDatabaseService {
         if (b.role?.toLowerCase() === 'administrator') return 1;
         return (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' });
       });
+      this.sanitizeCrossUserAliases(deduplicated);
       this.db.users = deduplicated;
       this.saveToStorage();
     }
@@ -498,21 +574,22 @@ class FlexibleDatabaseService {
       return true;
     }
 
-    // Check teacher name match from file or record
+    // If record explicitly carries another user's primary NIP, never match by fuzzy name/filename
+    const otherNips = this.getOtherPrimaryNipSet(teacher);
+    if (cleanRecNip && otherNips.has(cleanRecNip.toLowerCase())) {
+      return false;
+    }
+
+    // Check teacher name match from record or filename (strictly no backwards substring or cross-word collision)
     if (teacher.nama) {
-      const cleanTName = teacher.nama.toLowerCase().replace(/[^a-z]/g, '');
-      if (cleanTName.length >= 4) {
-        if (r.file_name) {
-          const cleanFileName = r.file_name.toLowerCase().replace(/[^a-z]/g, '');
-          if (cleanFileName.includes(cleanTName) || cleanTName.includes(cleanFileName)) {
-            return true;
-          }
-        }
-        if (r.teacher_name) {
-          const cleanRecName = r.teacher_name.toLowerCase().replace(/[^a-z]/g, '');
-          if (cleanRecName.length >= 4 && (cleanTName.includes(cleanRecName) || cleanRecName.includes(cleanTName))) {
-            return true;
-          }
+      if (r.teacher_name && this.isNameMatchStrict(r.teacher_name, teacher.nama)) {
+        return true;
+      }
+      if (r.file_name) {
+        const cleanTName = teacher.nama.toLowerCase().replace(/[^a-z]/g, '');
+        const cleanFileName = r.file_name.toLowerCase().replace(/[^a-z]/g, '');
+        if (cleanTName.length >= 6 && cleanFileName.includes(cleanTName)) {
+          return true;
         }
       }
     }
@@ -616,10 +693,11 @@ class FlexibleDatabaseService {
         }))
       : [];
     const cleanTName = teacher?.nama ? teacher.nama.toLowerCase().replace(/[^a-z]/g, '') : '';
+    const otherNips = this.getOtherPrimaryNipSet(teacher);
 
     const normalized = this.getNormalizedUploadRecords();
     for (let i = 0; i < normalized.length; i++) {
-      const { rec, recTid, cleanRecNip, cleanFileName, cleanRecName } = normalized[i];
+      const { rec, recTid, cleanRecNip, cleanFileName } = normalized[i];
       let isMatch = false;
 
       if (teacher) {
@@ -639,13 +717,10 @@ class FlexibleDatabaseService {
             }
           }
         }
-        if (!isMatch && cleanTName.length >= 4) {
-          if (cleanFileName && (cleanFileName.includes(cleanTName) || cleanTName.includes(cleanFileName))) {
+        if (!isMatch && !(cleanRecNip && otherNips.has(cleanRecNip.toLowerCase()))) {
+          if (rec.teacher_name && this.isNameMatchStrict(rec.teacher_name, teacher.nama)) {
             isMatch = true;
-          } else if (
-            cleanRecName.length >= 4 &&
-            (cleanTName.includes(cleanRecName) || cleanRecName.includes(cleanTName))
-          ) {
+          } else if (cleanTName.length >= 6 && cleanFileName && cleanFileName.includes(cleanTName)) {
             isMatch = true;
           }
         }
@@ -725,13 +800,14 @@ class FlexibleDatabaseService {
         }))
       : [];
     const cleanTName = teacher?.nama ? teacher.nama.toLowerCase().replace(/[^a-z]/g, '') : '';
+    const otherNips = this.getOtherPrimaryNipSet(teacher);
 
     const filledSlotKeys = new Set<string>();
     const normalizedRecords = this.getNormalizedUploadRecords();
 
     for (let i = 0; i < normalizedRecords.length; i++) {
       const entry = normalizedRecords[i];
-      const { rec, recTid, cleanRecNip, cleanFileName, cleanRecName } = entry;
+      const { rec, recTid, cleanRecNip, cleanFileName } = entry;
 
       if (!docTypeSet.has(rec.doc_type) || !semesterSet.has(rec.semester) || !classSet.has(rec.kelas)) {
         continue;
@@ -755,13 +831,10 @@ class FlexibleDatabaseService {
             }
           }
         }
-        if (!isMatch && cleanTName.length >= 4) {
-          if (cleanFileName && (cleanFileName.includes(cleanTName) || cleanTName.includes(cleanFileName))) {
+        if (!isMatch && !(cleanRecNip && otherNips.has(cleanRecNip.toLowerCase()))) {
+          if (rec.teacher_name && this.isNameMatchStrict(rec.teacher_name, teacher.nama)) {
             isMatch = true;
-          } else if (
-            cleanRecName.length >= 4 &&
-            (cleanTName.includes(cleanRecName) || cleanRecName.includes(cleanTName))
-          ) {
+          } else if (cleanTName.length >= 6 && cleanFileName && cleanFileName.includes(cleanTName)) {
             isMatch = true;
           }
         }

@@ -24,7 +24,8 @@ import {
 import { User, DocumentType, SemesterType, GradeClass, UploadRecord, SchoolConfig } from '../types';
 import { dbService } from '../db/storage';
 import { spreadsheetService } from '../db/spreadsheetService';
-import { isAdminOrKepsek } from '../utils/roles';
+import { penilaianService } from '../db/penilaianService';
+import { isAdminOrKepsek, isHeadmasterUser } from '../utils/roles';
 
 interface PerangkatViewProps {
   currentUser: User | null;
@@ -70,12 +71,18 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
   // Local reactivity trigger when records are added or deleted
   const [recordsVersion, setRecordsVersion] = useState(0);
 
-  // Sort valid teachers alphabetically by name (A to Z)
+  // Sort valid teachers alphabetically by name (A to Z), excluding Kepala Sekolah & Admin
   const validTeachers = useMemo(() => {
     return (allTeachers || [])
-      .filter((t) => t && t.nama && t.nama.trim().toLowerCase() !== 'guru' && t.nip)
+      .filter((t) => {
+        if (!t || !t.nama || t.nama.trim().toLowerCase() === 'guru' || !t.nip) return false;
+        if (isHeadmasterUser(t, config) || penilaianService.isHeadmaster(t, config)) return false;
+        const roleLower = (t.role || '').trim().toLowerCase();
+        if (roleLower === 'admin' || roleLower === 'administrator') return false;
+        return true;
+      })
       .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' }));
-  }, [allTeachers]);
+  }, [allTeachers, config]);
 
   // Filtered teachers list for selector
   const filteredTeachersForSelect = useMemo(() => {
@@ -510,7 +517,7 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
               <span>Sistem 36 Kategori Administrasi Pembelajaran</span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
-              Perangkat Pembelajaran Guru
+              Perangkat Pembelajaran
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
               Dukungan upload langsung multi-file dengan penomoran otomatis (Contoh: MODUL1, MODUL2, dst.)

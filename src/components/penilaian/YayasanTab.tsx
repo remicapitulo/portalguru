@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Building2, CheckCircle2, AlertCircle, Save, Lock, ShieldCheck } from 'lucide-react';
 import { User, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService, YayasanRecord } from '../../db/penilaianService';
+import { DecimalScoreInput } from './DecimalScoreInput';
 
 interface YayasanTabProps {
   currentUser: User | null;
@@ -268,13 +269,11 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
                   <span className="text-emerald-700">{milad}</span>
                 </div>
                 <p className="text-[10px] text-slate-500">Kehadiran & partisipasi dalam agenda Milad Yayasan.</p>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={milad || ''}
-                  onChange={(e) => setMilad(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={milad}
+                  onChange={setMilad}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-emerald-600 outline-none"
                 />
               </div>
@@ -286,13 +285,11 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
                   <span className="text-emerald-700">{talim}</span>
                 </div>
                 <p className="text-[10px] text-slate-500">Keikutsertaan dalam pengajian/kajian rutin yayasan.</p>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={talim || ''}
-                  onChange={(e) => setTalim(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={talim}
+                  onChange={setTalim}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-emerald-600 outline-none"
                 />
               </div>
@@ -304,13 +301,11 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
                   <span className="text-emerald-700">{sosialisasi}</span>
                 </div>
                 <p className="text-[10px] text-slate-500">Dukungan promosi & sosialisasi program yayasan.</p>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={sosialisasi || ''}
-                  onChange={(e) => setSosialisasi(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={sosialisasi}
+                  onChange={setSosialisasi}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-emerald-600 outline-none"
                 />
               </div>

@@ -52,7 +52,46 @@ interface ExpertMetricPayload {
       breakdown?: Record<string, number>;
     };
     ketidakhadiranCount?: number;
+    ketidakhadiranSummary?: {
+      periodLabel?: string;
+      totalRecords?: number;
+      totalDays?: number;
+      nonTugasDays?: number;
+      rejectedCount?: number;
+      adaSuratCount?: number;
+      tanpaSuratCount?: number;
+      withInvalCount?: number;
+      byJenis?: {
+        sakit?: { count: number; days: number };
+        izin?: { count: number; days: number };
+        cuti?: { count: number; days: number };
+        dinasLuar?: { count: number; days: number };
+        lainnya?: { count: number; days: number };
+      };
+      details?: Array<{
+        tanggal: string;
+        hari: number;
+        jenis: string;
+        keterangan: string;
+        status: string;
+        adaSurat: string;
+        invalGuru?: string;
+        catatanAdmin?: string;
+      }>;
+    };
     jurnalCount?: number;
+    nilaiMurid?: {
+      periodMode?: string;
+      periodLabel?: string;
+      firstHalfLabel?: string;
+      secondHalfLabel?: string;
+      firstHalfGrades?: { k7: number | null; k8: number | null; k9: number | null; rataRata: number };
+      secondHalfGrades?: { k7: number | null; k8: number | null; k9: number | null; rataRata: number };
+      overallRataRata?: number;
+      filledCount?: number;
+      mapelList?: string[];
+      catatanList?: string[];
+    };
   };
   extraNotes?: string;
 }
@@ -287,6 +326,66 @@ async function startServer() {
     res.json({ success: true });
   });
 
+  // ===== BOUNDED GOOGLE DRIVE THUMBNAIL PROXY FOR CLIENT-SIDE DUPLICATE CHECK =====
+  const DRIVE_THUMB_TTL_MS = 10 * 60_000;
+  const DRIVE_THUMB_MAX_ENTRIES = 250;
+  const driveThumbCache = new Map<string, { buf: Buffer; contentType: string; ts: number }>();
+
+  app.get('/api/drive-thumb', async (req: Request, res: Response) => {
+    const fileId = typeof req.query.fileId === 'string' ? req.query.fileId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{10,120}$/.test(fileId)) {
+      res.status(400).json({ success: false, error: 'ID berkas tidak valid.' });
+      return;
+    }
+
+    const cached = driveThumbCache.get(fileId);
+    if (cached && Date.now() - cached.ts < DRIVE_THUMB_TTL_MS) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=600');
+      res.send(cached.buf);
+      return;
+    }
+
+    const candidateUrls = [
+      `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=w256`,
+      `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w256`,
+    ];
+
+    for (const url of candidateUrls) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const upstream = await fetch(url, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+        const ct = upstream.headers.get('content-type') || '';
+        if (upstream.ok && ct.startsWith('image/')) {
+          const arrBuf = await upstream.arrayBuffer();
+          const buf = Buffer.from(arrBuf);
+          if (buf.byteLength > 0 && buf.byteLength <= 512 * 1024) {
+            if (driveThumbCache.size >= DRIVE_THUMB_MAX_ENTRIES) {
+              const oldest = driveThumbCache.keys().next().value;
+              if (oldest !== undefined) driveThumbCache.delete(oldest);
+            }
+            driveThumbCache.set(fileId, { buf, contentType: ct, ts: Date.now() });
+            res.setHeader('Content-Type', ct);
+            res.setHeader('Cache-Control', 'public, max-age=600');
+            res.send(buf);
+            return;
+          }
+        }
+      } catch {
+        // Try next candidate URL
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    }
+
+    res.status(404).json({ success: false, error: 'Thumbnail tidak tersedia.' });
+  });
+
   app.post('/api/pkg/analyze', async (req: Request, res: Response) => {
     try {
       const body = req.body as ExpertMetricPayload;
@@ -316,12 +415,52 @@ async function startServer() {
       const bd = m.perangkat?.breakdown || {};
       const perangkatDetail = `MODUL/RPP: ${bd.MODUL ?? 0}/6, CP: ${bd.CP ?? 0}/6, ATP: ${bd.ATP ?? 0}/6, KKTP: ${bd.KKTP ?? 0}/6, PROTA: ${bd.PROTA ?? 0}/6, PROSEM: ${bd.PROSEM ?? 0}/6`;
 
+      const nm = m.nilaiMurid;
+      const formatGrade = (v: number | null | undefined) =>
+        v !== null && v !== undefined && Number.isFinite(v) && v > 0 ? String(v) : '-';
+      const nilaiMuridText =
+        nm && (nm.filledCount ?? 0) > 0
+          ? [
+              `   - Periode Acuan Nilai Murid: ${nm.periodLabel || 'Periode Aktif'}`,
+              `   - Mata Pelajaran yang Diampu/Dinilai: ${(nm.mapelList || []).join(', ') || teacherMapel}`,
+              `   - Rata-rata Gabungan Nilai Murid (${nm.filledCount} slot terisi): ${nm.overallRataRata ?? 0}`,
+              `   - ${nm.firstHalfLabel || 'Paruh 1'}: K7=${formatGrade(nm.firstHalfGrades?.k7)}, K8=${formatGrade(nm.firstHalfGrades?.k8)}, K9=${formatGrade(nm.firstHalfGrades?.k9)} (Rata-rata: ${nm.firstHalfGrades?.rataRata || '-'})`,
+              `   - ${nm.secondHalfLabel || 'Paruh 2'}: K7=${formatGrade(nm.secondHalfGrades?.k7)}, K8=${formatGrade(nm.secondHalfGrades?.k8)}, K9=${formatGrade(nm.secondHalfGrades?.k9)} (Rata-rata: ${nm.secondHalfGrades?.rataRata || '-'})`,
+              ...(nm.catatanList && nm.catatanList.length > 0
+                ? [`   - Catatan Capaian Nilai Murid: ${nm.catatanList.join(' | ')}`]
+                : []),
+            ].join('\n')
+          : '   - Data Nilai Rata-rata Murid (Kelas 7-9): Belum diinput (Data terbatas)';
+
+      const ks = m.ketidakhadiranSummary;
+      const ketidakhadiranText = ks
+        ? [
+            `   - Periode Rekap Ketidakhadiran 1 Tahun: ${ks.periodLabel || '1 Tahun Aktif'}`,
+            `   - Total Ketidakhadiran 1 Tahun: ${ks.totalRecords ?? 0} kali (${ks.totalDays ?? 0} hari kerja; ${ks.nonTugasDays ?? 0} hari non-Dinas Luar)`,
+            `   - Rincian Per Jenis: Sakit=${ks.byJenis?.sakit?.count ?? 0}x (${ks.byJenis?.sakit?.days ?? 0} hr), Izin=${ks.byJenis?.izin?.count ?? 0}x (${ks.byJenis?.izin?.days ?? 0} hr), Cuti=${ks.byJenis?.cuti?.count ?? 0}x (${ks.byJenis?.cuti?.days ?? 0} hr), Dinas Luar=${ks.byJenis?.dinasLuar?.count ?? 0}x (${ks.byJenis?.dinasLuar?.days ?? 0} hr), Lainnya=${ks.byJenis?.lainnya?.count ?? 0}x (${ks.byJenis?.lainnya?.days ?? 0} hr)`,
+            `   - Kelengkapan Bukti & Pengganti: Ada Surat=${ks.adaSuratCount ?? 0}, Tanpa Surat=${ks.tanpaSuratCount ?? 0}, Menyiapkan Guru Pengganti (Inval)=${ks.withInvalCount ?? 0}`,
+            ...(ks.details && ks.details.length > 0
+              ? [
+                  `   - Daftar Rincian Keterangan & Alasan Tidak Hadir:`,
+                  ...ks.details.slice(0, 20).map(
+                    (d) =>
+                      `     * ${d.tanggal} (${d.hari} hr) [${d.jenis}] Alasan: "${d.keterangan}" | Bukti: ${d.adaSurat}${d.invalGuru ? ` | Inval: ${d.invalGuru}` : ''} | Status: ${d.status}${d.catatanAdmin ? ` | Catatan Pimpinan: ${d.catatanAdmin}` : ''}`
+                  ),
+                ]
+              : [`   - Daftar Keterangan Tidak Hadir: Nihil ketidakhadiran tercatat pada periode 1 tahun ini.`]),
+          ].join('\n')
+        : `   - Catatan Ketidakhadiran Tercatat: ${m.ketidakhadiranCount ?? 0} kali`;
+
       const systemInstruction = `Anda adalah mesin evaluasi kinerja guru terpadu untuk SMPIT Pondok Duta (jenjang SMP Islam Terpadu). Tugas Anda adalah menganalisis data kinerja satu orang guru secara objektif, konstruktif, dan berbasis bukti menggunakan panel 5 pakar dengan bobot tetap berikut:
 
 1. PAKAR PEDAGOGIK & DESAIN PEMBELAJARAN (Bobot 35%):
-   - Nilai kualitas modul ajar/RPP, kesesuaian ATP/kurikulum, pembelajaran berdiferensiasi, asesmen formatif/sumatif, dan keaktifan/interaksi KBM berdasarkan data Supervisi dan catatan kelas.
+   - Nilai kualitas modul ajar/RPP, kesesuaian ATP/kurikulum, pembelajaran berdiferensiasi, asesmen formatif/sumatif, keaktifan/interaksi KBM berdasarkan data Supervisi dan catatan kelas, SERTA dampaknya terhadap capaian Nilai Rata-rata Murid (Kelas 7–9 Semester 1 & 2 pada periode acuan PKG). Jika tidak mengajar di jenjang tertentu (tanda "-"), jangan menghukum nilai guru karena pembagian jam mengajar berbeda.
 2. HRD PENDIDIKAN & MANAJEMEN KINERJA (Bobot 25%):
-   - Nilai kedisiplinan/presensi, ketepatan waktu, kelengkapan administrasi, kolaborasi rekan sejawat, keterbukaan terhadap umpan balik, dan komitmen terhadap kegiatan yayasan.
+   - Nilai kedisiplinan/presensi, ketepatan waktu, kelengkapan administrasi, kolaborasi rekan sejawat, keterbukaan terhadap umpan balik, komitmen terhadap kegiatan yayasan, SERTA rekap **Jumlah Ketidakhadiran 1 Tahun beserta keterangan dan alasan tidak hadir**.
+   - Dalam menimbang ketidakhadiran 1 tahun, bedakan secara adil berdasarkan keterangan/alasannya:
+     * **Dinas Luar** (penugasan/pelatihan resmi sekolah) TIDAK dinilai sebagai ketidakhadiran negatif.
+     * **Sakit dengan surat keterangan resmi** atau keadaan darurat yang jelas dinilai proporsional dan empatik (tetap perhatikan dampaknya terhadap efektivitas kelas bila frekuensinya sangat tinggi).
+     * **Izin berulang untuk keperluan pribadi/lupa presensi**, ketidakhadiran **tanpa surat bukti**, atau ketiadaan pengaturan **guru pengganti (inval)** memengaruhi skor kedisiplinan dan perlu diberi rekomendasi pembinaan yang konstruktif.
 3. PSIKOLOG PENDIDIKAN & PERKEMBANGAN REMAJA (Bobot 20%):
    - Nilai pengelolaan emosi dan dinamika remaja SMP, empati, manajemen kelas, keamanan psikologis siswa, serta pola relasi/komunikasi berdasarkan observasi dan umpan balik.
 4. PAKAR PENDIDIKAN KARAKTER & NILAI ISLAMI / TARBIYAH (Bobot 10%):
@@ -345,22 +484,22 @@ IDENTITAS GURU:
 - periode: TA ${academicYear} (${semester})
 
 DATA INPUT FAKTUAL GURU DARI PORTAL:
-1. Supervisi Pembelajaran & Perangkat:
+1. Supervisi Pembelajaran, Perangkat & Capaian Akademik Murid:
    - Nilai Supervisi KBM Kelas (1a): ${m.supervisi?.kbm ?? 0}
    - Nilai Kelengkapan Administrasi Supervisi (1b): ${m.supervisi?.administrasi ?? 0}
    - Rata-rata Supervisi: ${m.supervisi?.rataRata ?? 0}
    - Catatan Supervisi: ${m.supervisi?.catatan || 'Tidak ada catatan'}
    - Progres Unggah Perangkat di Portal: ${m.perangkat?.percentage ?? 0}% (${m.perangkat?.filledSlots ?? 0}/${m.perangkat?.totalSlots ?? 36} slot; Rincian: ${perangkatDetail})
-   - Jumlah Entri Jurnal Mengajar Digital: ${m.jurnalCount ?? 0} entri
+${nilaiMuridText}
 
-2. Kedisiplinan, Presensi & Media Digital:
+2. Kedisiplinan, Presensi, Ketidakhadiran 1 Tahun & Media Digital:
    - Kehadiran Jam Dinas (2a): ${m.absensi?.kehadiran ?? 0}
    - Ketepatan Waktu / Keterlambatan (2b): ${m.absensi?.keterlambatan ?? 0}
    - Kedisiplinan Kepulangan (2c): ${m.absensi?.kepulangan ?? 0}
    - Keikutsertaan Doa Bersama Pagi (2d): ${m.absensi?.doa_bersama ?? 0}
    - Broadcast / Share E-Flyer Media Sosial Sekolah (2e): ${m.absensi?.share_eflayer ?? 0}
    - Rata-rata Absensi: ${m.absensi?.rataRata ?? 0}
-   - Catatan Ketidakhadiran Tercatat: ${m.ketidakhadiranCount ?? 0} kali
+${ketidakhadiranText}
    - Catatan Absensi: ${m.absensi?.catatan || 'Tidak ada catatan'}
 
 3. Komitmen & Partisipasi Kegiatan Yayasan Pondok Duta:
@@ -569,6 +708,297 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
     } catch (err: any) {
       console.error('Error in /api/pkg/analyze:', err);
       const errMsg = String(err?.message || err || 'Gagal memproses analisis AI PKG.');
+      if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
+        res.status(403).json({
+          success: false,
+          error: 'Kunci API Gemini tidak valid atau belum memiliki izin. Periksa Settings > Secrets.',
+        });
+        return;
+      }
+      if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
+        res.status(429).json({
+          success: false,
+          error: 'Batas kuota permintaan AI sedang penuh. Silakan coba lagi beberapa saat.',
+        });
+        return;
+      }
+      res.status(500).json({ success: false, error: errMsg });
+    }
+  });
+
+  const isLeadershipRequester = (requester?: { role?: string; nip?: string; nama?: string } | null): boolean => {
+    if (!requester || typeof requester !== 'object') return false;
+    const roleLower = String(requester.role || '').trim().toLowerCase();
+    const nipLower = String(requester.nip || '').replace(/^['"`\s]+/, '').trim().toLowerCase();
+    const namaLower = String(requester.nama || '').trim().toLowerCase();
+
+    if (
+      roleLower === 'admin' ||
+      roleLower === 'administrator' ||
+      roleLower.includes('admin')
+    ) {
+      return true;
+    }
+
+    if (
+      roleLower === 'kepsek' ||
+      roleLower === 'kepala sekolah' ||
+      roleLower === 'kepala_sekolah' ||
+      roleLower === 'headmaster' ||
+      roleLower.includes('kepala') ||
+      roleLower.includes('kepsek')
+    ) {
+      return true;
+    }
+
+    if (
+      roleLower === 'wakasek' ||
+      roleLower.includes('wakasek') ||
+      roleLower.includes('wakil') ||
+      roleLower.includes('kurikulum')
+    ) {
+      return true;
+    }
+
+    if (roleLower !== 'guru' && roleLower !== '') {
+      if (nipLower === '03.13.01.13' || namaLower.includes('abu haripin')) return true;
+      if (nipLower === '03.18.10.49' || nipLower === '02.20.09.112' || namaLower.includes('nilam')) return true;
+    }
+
+    return false;
+  };
+
+  app.post('/api/pkg/recommend', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        requester?: { nip?: string; nama?: string; role?: string } | null;
+        schoolName?: string;
+        academicYear?: string;
+        semester?: string;
+        totalActiveTeachers?: number;
+        focusNotes?: string;
+        dimensionAverages?: Array<{
+          id: string;
+          nama: string;
+          bobot: number;
+          avgScore: number;
+          belowTargetCount: number;
+          belowTargetTeachers: string[];
+        }>;
+        teacherSummaries?: Array<{
+          nama: string;
+          mapel?: string;
+          skorAkhirTertimbang: number;
+          predikat: string;
+          pakarScores?: Record<string, number>;
+          areaPerbaikan?: string[];
+          rekomendasiTindakLanjut?: string[];
+        }>;
+      };
+
+      if (!isLeadershipRequester(body?.requester)) {
+        res.status(403).json({
+          success: false,
+          error: 'Akses ditolak. Menu Rekomendasi hanya dapat dilihat dan dikelola oleh Administrator, Kepala Sekolah, atau Wakasek.',
+        });
+        return;
+      }
+
+      const teacherSummaries = Array.isArray(body?.teacherSummaries) ? body.teacherSummaries : [];
+      if (teacherSummaries.length === 0) {
+        res.status(400).json({
+          success: false,
+          error: 'Belum ada data hasil Analisis 5 Pakar guru. Jalankan Analisis PKG terlebih dahulu pada minimal 1 guru.',
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(500).json({
+          success: false,
+          error: 'GEMINI_API_KEY belum tersedia. Silakan atur kunci API di panel Settings > Secrets.',
+        });
+        return;
+      }
+
+      const schoolName = (body.schoolName || 'SMPIT Pondok Duta').trim().slice(0, 120);
+      const academicYear = (body.academicYear || '2026/2027').trim().slice(0, 30);
+      const semester = (body.semester || 'Semua Semester').trim().slice(0, 40);
+      const focusNotes = (body.focusNotes || '').trim().slice(0, 1500);
+      const dimensionAverages = Array.isArray(body.dimensionAverages) ? body.dimensionAverages : [];
+
+      const dimBlock = dimensionAverages
+        .map(
+          (d) =>
+            `- ${d.nama} (Bobot ${d.bobot}%): Rata-rata Sekolah = ${d.avgScore}/100 | Guru perlu penguatan (<83): ${d.belowTargetCount} guru (${
+              d.belowTargetTeachers.length > 0 ? d.belowTargetTeachers.join(', ') : 'Tidak ada'
+            })`
+        )
+        .join('\n');
+
+      const teacherBlock = teacherSummaries
+        .slice(0, 60)
+        .map((t, idx) => {
+          const ps = t.pakarScores || {};
+          const areas = (t.areaPerbaikan || []).slice(0, 3).join('; ') || '-';
+          const recs = (t.rekomendasiTindakLanjut || []).slice(0, 2).join('; ') || '-';
+          return `${idx + 1}. ${t.nama} (${t.mapel || 'Guru'}) — Skor PKG: ${t.skorAkhirTertimbang} (${t.predikat}) | Pedagogik:${ps.pedagogik ?? 0}, HRD:${ps.hrd ?? 0}, Psikolog:${ps.psikolog ?? 0}, Karakter:${ps.karakter ?? 0}, EdTech:${ps.edtech ?? 0}\n   Area Perbaikan: ${areas}\n   Rekomendasi Individu: ${recs}`;
+        })
+        .join('\n');
+
+      const systemInstruction = `Anda adalah Konsultan Strategis Pengembangan SDM & Penjaminan Mutu Sekolah untuk ${schoolName} (jenjang SMP Islam Terpadu).
+Tugas Anda adalah merumuskan Rencana Program Tindak Lanjut Peningkatan Kapasitas Guru secara menyeluruh berdasarkan agregasi hasil evaluasi Dewan 5 Pakar PKG (Pedagogik 35%, HRD 25%, Psikolog Remaja 20%, Karakter Islami 10%, Inovasi & EdTech 10%).
+
+Aturan Penting & Anti-Halusinasi:
+1. Susun 5 sampai 7 program konkret yang langsung menjawab kesenjangan nyata dari data guru (contoh bentuk kegiatan: Seminar, Workshop, Pelatihan / IHT, Coaching / Mentoring, Supervisi Kolaboratif, Program Karakter).
+2. Gunakan HANYA nama guru dan fakta temuan yang tertera pada data input. Jika suatu program ditujukan untuk seluruh guru, tulis "Seluruh Dewan Guru"; jika untuk guru tertentu berdasarkan skor terendah/area perbaikan mereka, sebutkan nama guru yang sesuai dari daftar.
+3. Setiap program harus operasional dan siap dieksekusi sekolah: memiliki judul jelas, jenis kegiatan, tingkat prioritas (Tinggi / Sedang / Pengayaan), dimensi pakar terkait, latar belakang berbasis data, 3-4 materi/agenda konkret, saran narasumber realistis, estimasi waktu/frekuensi pelaksanaan, dan indikator keberhasilan terukur.
+4. Gunakan bahasa Indonesia yang profesional, visioner, dan siap dijadikan dokumen program kerja Kepala Sekolah / Wakasek Kurikulum.`;
+
+      const prompt = `Susun Rekomendasi Program Peningkatan Kapasitas Pendidik untuk ${schoolName} (TA ${academicYear} — ${semester}) berdasarkan data agregat hasil Analisis 5 Pakar berikut:
+
+RINGKASAN CAPAIAN 5 DIMENSI PAKAR SEKOLAH (${teacherSummaries.length} dari ${body.totalActiveTeachers || teacherSummaries.length} guru teranalisis):
+${dimBlock || 'Data dimensi belum dirinci.'}
+
+RINGKASAN HASIL ANALISIS PER GURU:
+${teacherBlock}
+
+ARAHAN / FOKUS TAMBAHAN PIMPINAN:
+${focusNotes || 'Tidak ada arahan khusus tambahan; prioritaskan area kesenjangan terbesar dan penguatan berkelanjutan.'}
+
+Keluarkan output JSON valid sesuai skema.`;
+
+      const response = await runWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                ringkasan_strategis: { type: Type.STRING },
+                program_rekomendasi: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      judul: { type: Type.STRING },
+                      jenis: { type: Type.STRING },
+                      prioritas: { type: Type.STRING },
+                      dimensi_terkait: { type: Type.STRING },
+                      latar_belakang: { type: Type.STRING },
+                      materi_utama: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      sasaran_guru: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      narasumber_saran: { type: Type.STRING },
+                      jadwal_saran: { type: Type.STRING },
+                      indikator_keberhasilan: { type: Type.STRING },
+                    },
+                    required: [
+                      'judul',
+                      'jenis',
+                      'prioritas',
+                      'dimensi_terkait',
+                      'latar_belakang',
+                      'materi_utama',
+                      'sasaran_guru',
+                      'narasumber_saran',
+                      'jadwal_saran',
+                      'indikator_keberhasilan',
+                    ],
+                  },
+                },
+              },
+              required: ['ringkasan_strategis', 'program_rekomendasi'],
+            },
+          },
+        })
+      );
+
+      const rawText = (response.text || '{}').trim();
+      const parsed = JSON.parse(rawText);
+
+      const normalizeJenis = (val: unknown): 'Seminar' | 'Workshop' | 'Pelatihan / IHT' | 'Coaching / Mentoring' | 'Supervisi Kolaboratif' | 'Program Karakter' => {
+        const s = String(val || '').toLowerCase();
+        if (s.includes('seminar')) return 'Seminar';
+        if (s.includes('workshop')) return 'Workshop';
+        if (s.includes('pelatihan') || s.includes('iht') || s.includes('training')) return 'Pelatihan / IHT';
+        if (s.includes('coach') || s.includes('mentor') || s.includes('pendampingan')) return 'Coaching / Mentoring';
+        if (s.includes('supervisi')) return 'Supervisi Kolaboratif';
+        if (s.includes('karakter') || s.includes('tarbiyah') || s.includes('kajian')) return 'Program Karakter';
+        return 'Workshop';
+      };
+
+      const normalizePrioritas = (val: unknown): 'Tinggi' | 'Sedang' | 'Pengayaan' => {
+        const s = String(val || '').toLowerCase();
+        if (s.includes('tinggi') || s.includes('utama') || s.includes('urgent')) return 'Tinggi';
+        if (s.includes('pengayaan') || s.includes('rendah') || s.includes('lanjut')) return 'Pengayaan';
+        return 'Sedang';
+      };
+
+      const rawPrograms: any[] = Array.isArray(parsed.program_rekomendasi)
+        ? parsed.program_rekomendasi
+        : [];
+
+      const programRekomendasi = rawPrograms.map((p, idx) => ({
+        id: `REC-${Date.now()}-${idx + 1}`,
+        judul: String(p.judul || `Program Pengembangan Guru ${idx + 1}`),
+        jenis: normalizeJenis(p.jenis),
+        prioritas: normalizePrioritas(p.prioritas),
+        dimensiTerkait: String(p.dimensi_terkait || 'Lintas Dimensi'),
+        latarBelakang: String(p.latar_belakang || '-'),
+        materiUtama: Array.isArray(p.materi_utama) ? p.materi_utama.map(String).filter(Boolean) : [],
+        sasaranGuru: Array.isArray(p.sasaran_guru) && p.sasaran_guru.length > 0
+          ? p.sasaran_guru.map(String).filter(Boolean)
+          : ['Seluruh Dewan Guru'],
+        narasumberSaran: String(p.narasumber_saran || 'Tim Kurikulum / Narasumber Ahli'),
+        jadwalSaran: String(p.jadwal_saran || 'Semester Berjalan'),
+        indikatorKeberhasilan: String(p.indikator_keberhasilan || 'Peningkatan skor evaluasi PKG guru'),
+        status: 'Direncanakan' as const,
+        catatanTindakLanjut: '',
+      }));
+
+      const avgTotalScore =
+        teacherSummaries.length > 0
+          ? Math.round(
+              (teacherSummaries.reduce((sum, t) => sum + Number(t.skorAkhirTertimbang || 0), 0) /
+                teacherSummaries.length) *
+                10
+            ) / 10
+          : 0;
+
+      const plan = {
+        tahun_ajaran: academicYear,
+        semester,
+        totalTeachersEvaluated: teacherSummaries.length,
+        avgTotalScore,
+        dimensionAverages: dimensionAverages.map((d) => ({
+          id: d.id,
+          nama: d.nama,
+          bobot: d.bobot,
+          avgScore: d.avgScore,
+        })),
+        ringkasanStrategis: String(
+          parsed.ringkasan_strategis ||
+            `Rekomendasi tindak lanjut disusun berdasarkan hasil Analisis 5 Pakar terhadap ${teacherSummaries.length} guru pada TA ${academicYear}.`
+        ),
+        programRekomendasi,
+        focusNotes,
+        generatedAt: new Date().toISOString(),
+      };
+
+      res.json({ success: true, plan });
+    } catch (err: any) {
+      console.error('Error in /api/pkg/recommend:', err);
+      const errMsg = String(err?.message || err || 'Gagal menyusun rekomendasi program PKG.');
       if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
         res.status(403).json({
           success: false,

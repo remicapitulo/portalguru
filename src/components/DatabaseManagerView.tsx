@@ -3323,7 +3323,7 @@ function deleteUsulanFromSheet(rowIndex) {
                     required
                   />
                   <span className="text-[11px] text-slate-500 mt-1 block">
-                    Endpoint aktif untuk sinkronisasi Penilaian Rekan, Supervisi, Absensi, Yayasan, Rapor Diktendik, Ketidakhadiran, dan Analisis PKG.
+                    Endpoint aktif untuk sinkronisasi Penilaian Rekan, Supervisi, Absensi, Yayasan, Rapor Diktendik, Ketidakhadiran, Nilai Mapel (Nilai_Rata_Murid), Analisis PKG, dan Rekomendasi PKG (Rekomendasi_PKG).
                   </span>
                 </div>
 
@@ -3383,7 +3383,7 @@ function deleteUsulanFromSheet(rowIndex) {
               </form>
             </div>
 
-            {/* Struktur 7 Sheet Database Penilaian */}
+            {/* Struktur 9 Sheet Database Penilaian */}
             <div className="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
                 <div>
@@ -3392,7 +3392,7 @@ function deleteUsulanFromSheet(rowIndex) {
                     <span>Struktur Sheet Spreadsheet Penilaian Kinerja</span>
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    7 lembar kerja otomatis yang dikelola oleh Web App GAS Penilaian
+                    9 lembar kerja otomatis yang dikelola oleh Web App GAS Penilaian
                   </p>
                 </div>
 
@@ -3467,10 +3467,24 @@ function deleteUsulanFromSheet(rowIndex) {
                   </p>
                 </div>
 
-                <div className="p-3.5 rounded-xl bg-purple-50/60 border border-purple-200 space-y-1 sm:col-span-2">
+                <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 space-y-1">
+                  <span className="font-mono font-bold text-teal-900 block">Nilai_Rata_Murid</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Rata-rata nilai murid seluruh mapel Kelas 7–9 (Semester 1 &amp; 2) per Tahun Ajaran sebagai acuan Analisis PKG.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-purple-50/60 border border-purple-200 space-y-1">
                   <span className="font-mono font-bold text-purple-900 block">Analisis_AI_PKG</span>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
                     Riwayat evaluasi 5 pakar PKG per guru beserta skor tertimbang, predikat, kekuatan utama, dan rekomendasi tindak lanjut.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1 sm:col-span-2">
+                  <span className="font-mono font-bold text-amber-900 block">Rekomendasi_PKG</span>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Rencana program pengembangan pendidik (seminar, workshop, pelatihan/IHT, coaching) hasil agregasi 5 pakar seluruh guru beserta status &amp; catatan realisasi.
                   </p>
                 </div>
               </div>

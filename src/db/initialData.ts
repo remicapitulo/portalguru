@@ -131,7 +131,7 @@ export const initialUsers: User[] = [
     mapel: 'Al Qur\'an',
     email: 'miftahur@smpitpondokduta.sch.id',
     avatar: 'M',
-    nip_aliases: ['02.18.07.135', '03.13.06.15', 'T-02.18.07.135', 'M. Miftahur Rahman']
+    nip_aliases: ['02.18.07.135', 'T-02.18.07.135', 'M. Miftahur Rahman']
   },
   {
     id: 'USR-03.18.10.49',

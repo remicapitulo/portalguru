@@ -262,6 +262,9 @@ class GoogleSpreadsheetService {
         if (s.eflayer_apps_script_url && String(s.eflayer_apps_script_url).trim().startsWith('https://')) {
           configUpdates.eflayer_apps_script_url = String(s.eflayer_apps_script_url).trim();
         }
+        if (s.eflayer_exemptions_json !== undefined && s.eflayer_exemptions_json !== null && String(s.eflayer_exemptions_json).trim() !== '') {
+          configUpdates.eflayer_exemptions_json = String(s.eflayer_exemptions_json).trim();
+        }
 
         if (Object.keys(configUpdates).length > 0) {
           dbService.updateConfig(configUpdates);

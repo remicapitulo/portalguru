@@ -11,25 +11,27 @@ import { BerandaView } from './components/BerandaView';
 import { PerangkatView } from './components/PerangkatView';
 import { KaldikView } from './components/KaldikView';
 import { UsulanView } from './components/UsulanView';
-import { JurnalView } from './components/JurnalView';
+import { NilaiMuridView } from './components/NilaiMuridView';
 import { DataGuruView } from './components/DataGuruView';
 import { DatabaseManagerView, SettingsSectionType } from './components/DatabaseManagerView';
 import { ReportPrintView } from './components/ReportPrintView';
 import { UpdateEflyerView } from './components/UpdateEflyerView';
 import { PenilaianView } from './components/PenilaianView';
+import { RekomendasiView } from './components/RekomendasiView';
 import { KetidakhadiranView } from './components/KetidakhadiranView';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { isAdminOrKepsek, isTendikOrOBRole, canAccessDataGuru } from './utils/roles';
+import { isAdminOrKepsek, isTendikOrOBRole, canAccessDataGuru, canAccessRekomendasi } from './utils/roles';
 
 const VALID_TABS: ReadonlyArray<NavItem | 'report-print'> = [
   'beranda',
   'perangkat',
   'kaldik',
   'usulan',
-  'jurnal',
+  'nilai-murid',
   'eflayer',
   'ketidakhadiran',
   'penilaian',
+  'rekomendasi',
   'data-guru',
   'db-manager',
   'report-print',
@@ -49,13 +51,15 @@ const SETTINGS_SECTION_STORAGE_KEY = 'portal_guru_settings_section';
 
 function getInitialTab(): NavItem | 'report-print' {
   try {
-    const hashTab = window.location.hash.replace(/^#\/?/, '').trim() as NavItem | 'report-print';
-    if (VALID_TABS.includes(hashTab)) {
-      return hashTab;
+    const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+    const normalizedHash = (rawHash === 'jurnal' ? 'nilai-murid' : rawHash) as NavItem | 'report-print';
+    if (VALID_TABS.includes(normalizedHash)) {
+      return normalizedHash;
     }
-    const savedTab = localStorage.getItem(TAB_STORAGE_KEY) as NavItem | 'report-print' | null;
-    if (savedTab && VALID_TABS.includes(savedTab)) {
-      return savedTab;
+    const rawSaved = localStorage.getItem(TAB_STORAGE_KEY);
+    const normalizedSaved = (rawSaved === 'jurnal' ? 'nilai-murid' : rawSaved) as NavItem | 'report-print' | null;
+    if (normalizedSaved && VALID_TABS.includes(normalizedSaved)) {
+      return normalizedSaved;
     }
   } catch {
     // Ignore storage/location access errors
@@ -87,6 +91,10 @@ export default function App() {
   const [isDesktopCollapsed, setIsDesktopCollapsed] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(() => !dbService.getLoggedInUser());
   const [developerModalOpen, setDeveloperModalOpen] = useState(false);
+  const [ketidakhadiranTabRequest, setKetidakhadiranTabRequest] = useState<{
+    tab: 'daftar' | 'kalender' | 'form' | 'rekap' | 'spreadsheet';
+    nonce: number;
+  } | null>(null);
 
   // Subscribe to database changes and auto-sync from spreadsheet
   useEffect(() => {
@@ -126,6 +134,7 @@ export default function App() {
 
   const isAdmin = isAdminOrKepsek(currentUser, db.config);
   const hasDataGuruAccess = canAccessDataGuru(currentUser, db.config);
+  const hasRekomendasiAccess = canAccessRekomendasi(currentUser, db.config);
   const isTendikOrOB = isTendikOrOBRole(currentUser);
 
   // Persist active tab to localStorage and URL hash so page refresh keeps the active menu
@@ -153,7 +162,8 @@ export default function App() {
   // Sync if user changes URL hash manually or via browser navigation
   useEffect(() => {
     const handleHashChange = () => {
-      const hashTab = window.location.hash.replace(/^#\/?/, '').trim() as NavItem | 'report-print';
+      const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+      const hashTab = (rawHash === 'jurnal' ? 'nilai-murid' : rawHash) as NavItem | 'report-print';
       if (VALID_TABS.includes(hashTab)) {
         setCurrentTab(hashTab);
       }
@@ -168,27 +178,42 @@ export default function App() {
       setCurrentTab('beranda');
       return;
     }
+    if (!hasRekomendasiAccess && currentTab === 'rekomendasi') {
+      setCurrentTab('beranda');
+      return;
+    }
     if (!isAdmin && currentTab === 'db-manager') {
       setCurrentTab('beranda');
       return;
     }
-    if (isTendikOrOB && (currentTab === 'perangkat' || currentTab === 'jurnal')) {
+    if (isTendikOrOB && (currentTab === 'perangkat' || currentTab === 'nilai-murid')) {
       setCurrentTab('beranda');
       return;
     }
-  }, [isAdmin, hasDataGuruAccess, isTendikOrOB, currentTab]);
+  }, [isAdmin, hasDataGuruAccess, hasRekomendasiAccess, isTendikOrOB, currentTab]);
+
+  const effectiveTab: NavItem | 'report-print' =
+    (!hasDataGuruAccess && (currentTab === 'data-guru' || currentTab === 'report-print')) ||
+    (!hasRekomendasiAccess && currentTab === 'rekomendasi') ||
+    (!isAdmin && currentTab === 'db-manager') ||
+    (isTendikOrOB && (currentTab === 'perangkat' || currentTab === 'nilai-murid'))
+      ? 'beranda'
+      : currentTab;
 
   return (
     <div className="min-h-screen bg-slate-50 flex antialiased text-slate-900 selection:bg-blue-600 selection:text-white overflow-x-hidden">
       {/* Sidebar: Fixed on left with smooth collapse / expand and mobile drawer */}
       <Sidebar
-        currentTab={currentTab === 'report-print' ? 'data-guru' : currentTab}
+        currentTab={effectiveTab === 'report-print' ? 'data-guru' : effectiveTab}
         onSelectTab={(tab) => {
+          setKetidakhadiranTabRequest(null);
           if (!hasDataGuruAccess && tab === 'data-guru') {
+            setCurrentTab('beranda');
+          } else if (!hasRekomendasiAccess && tab === 'rekomendasi') {
             setCurrentTab('beranda');
           } else if (!isAdmin && tab === 'db-manager') {
             setCurrentTab('beranda');
-          } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'jurnal')) {
+          } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'nilai-murid')) {
             setCurrentTab('beranda');
           } else {
             setCurrentTab(tab);
@@ -200,6 +225,7 @@ export default function App() {
         onToggleCollapse={() => setIsDesktopCollapsed(!isDesktopCollapsed)}
         role={isAdmin ? 'Administrator' : (currentUser?.role || 'Guru')}
         canAccessDataGuru={hasDataGuruAccess}
+        canAccessRekomendasi={hasRekomendasiAccess}
         onLogout={handleLogout}
         logoUrl={db.config.school_logo_url}
         schoolName={db.config.school_name}
@@ -216,7 +242,7 @@ export default function App() {
           <Navbar
             currentUser={currentUser}
             config={db.config}
-            currentTab={currentTab}
+            currentTab={effectiveTab}
             onToggleMobileSidebar={() => setSidebarOpen(!sidebarOpen)}
             isDesktopCollapsed={isDesktopCollapsed}
             onToggleDesktopCollapse={() => setIsDesktopCollapsed(!isDesktopCollapsed)}
@@ -231,24 +257,37 @@ export default function App() {
 
         {/* Dynamic Page Body */}
         <main className="flex-1 p-3.5 sm:p-6 lg:p-8 print:p-0 min-w-0">
-          {(currentTab === 'beranda' ||
-            (!hasDataGuruAccess && (currentTab === 'data-guru' || currentTab === 'report-print')) ||
-            (!isAdmin && currentTab === 'db-manager')) && (
+          {effectiveTab === 'beranda' && (
             <BerandaView
               currentUser={currentUser}
               config={db.config}
               events={db.events}
               db={db}
               onNavigate={(tab) => {
+                setKetidakhadiranTabRequest(null);
                 if (!hasDataGuruAccess && tab === 'data-guru') {
+                  setCurrentTab('beranda');
+                } else if (!hasRekomendasiAccess && tab === 'rekomendasi') {
                   setCurrentTab('beranda');
                 } else if (!isAdmin && tab === 'db-manager') {
                   setCurrentTab('beranda');
-                } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'jurnal')) {
+                } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'nilai-murid')) {
                   setCurrentTab('beranda');
                 } else {
                   setCurrentTab(tab);
                 }
+              }}
+              onOpenPerizinan={() => {
+                try {
+                  localStorage.setItem('portal_guru_ketidakhadiran_subtab', 'form');
+                } catch {
+                  // Ignore storage errors
+                }
+                setKetidakhadiranTabRequest((prev) => ({
+                  tab: 'form',
+                  nonce: (prev?.nonce ?? 0) + 1,
+                }));
+                setCurrentTab('ketidakhadiran');
               }}
             />
           )}
@@ -277,10 +316,15 @@ export default function App() {
             />
           )}
 
-          {currentTab === 'jurnal' && (
-            <JurnalView
+          {currentTab === 'nilai-murid' && (
+            <NilaiMuridView
               currentUser={currentUser}
-              jurnalList={db.jurnalList}
+              config={db.config}
+              allTeachers={teachers}
+              onOpenPenilaianSettings={isAdmin ? () => {
+                setDbManagerSection('penilaian');
+                setCurrentTab('db-manager');
+              } : undefined}
             />
           )}
 
@@ -302,6 +346,7 @@ export default function App() {
               config={db.config}
               allTeachers={teachers}
               ketidakhadiranList={db.ketidakhadiranList || []}
+              requestedTab={ketidakhadiranTabRequest}
             />
           )}
 
@@ -310,6 +355,24 @@ export default function App() {
               currentUser={currentUser}
               config={db.config}
               allTeachers={teachers}
+              onOpenPenilaianSettings={isAdmin ? () => {
+                setDbManagerSection('penilaian');
+                setCurrentTab('db-manager');
+              } : undefined}
+            />
+          )}
+
+          {effectiveTab === 'rekomendasi' && hasRekomendasiAccess && (
+            <RekomendasiView
+              currentUser={currentUser}
+              config={db.config}
+              allTeachers={teachers}
+              onOpenAnalisisPkg={() => {
+                try {
+                  localStorage.setItem('portal_guru_penilaian_subtab', 'ai-pkg');
+                } catch {}
+                setCurrentTab('penilaian');
+              }}
               onOpenPenilaianSettings={isAdmin ? () => {
                 setDbManagerSection('penilaian');
                 setCurrentTab('db-manager');

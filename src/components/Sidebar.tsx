@@ -4,7 +4,7 @@ import {
   FileCheck2,
   CalendarDays,
   Lightbulb,
-  BookOpenCheck,
+  BarChart3,
   Users,
   Settings,
   Globe,
@@ -15,19 +15,26 @@ import {
   ChevronLeft,
   Award,
   Share2,
-  CalendarX
+  CalendarX,
+  Sparkles
 } from 'lucide-react';
-import { isAdminOrKepsek, isTendikOrOBRole, canAccessDataGuru as checkCanAccessDataGuru } from '../utils/roles';
+import {
+  isAdminOrKepsek,
+  isTendikOrOBRole,
+  canAccessDataGuru as checkCanAccessDataGuru,
+  canAccessRekomendasi as checkCanAccessRekomendasi,
+} from '../utils/roles';
 
 export type NavItem =
   | 'beranda'
   | 'perangkat'
   | 'kaldik'
   | 'usulan'
-  | 'jurnal'
+  | 'nilai-murid'
   | 'eflayer'
   | 'ketidakhadiran'
   | 'penilaian'
+  | 'rekomendasi'
   | 'data-guru'
   | 'db-manager';
 
@@ -50,6 +57,7 @@ interface SidebarProps {
   onToggleCollapse?: () => void;
   role?: string;
   canAccessDataGuru?: boolean;
+  canAccessRekomendasi?: boolean;
   onLogout: () => void;
   logoUrl?: string;
   schoolName?: string;
@@ -64,6 +72,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCollapse,
   role = 'Guru',
   canAccessDataGuru: canAccessDataGuruProp,
+  canAccessRekomendasi: canAccessRekomendasiProp,
   onLogout,
   logoUrl,
   schoolName,
@@ -74,14 +83,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Beranda Portal',
       shortLabel: 'Beranda',
       icon: <Home className="w-5 h-5 shrink-0" />,
-    },
-    {
-      id: 'perangkat',
-      label: 'Perangkat Pembelajaran',
-      shortLabel: 'Perangkat',
-      icon: <FileCheck2 className="w-5 h-5 text-pink-400 shrink-0" />,
-      badge: '36 Berkas',
-      badgeColor: 'bg-pink-500/20 text-pink-300 border-pink-500/30',
     },
     {
       id: 'kaldik',
@@ -96,55 +97,58 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: <Lightbulb className="w-5 h-5 text-amber-400 shrink-0" />,
     },
     {
-      id: 'jurnal',
-      label: 'Jurnal Mengajar Harian',
-      shortLabel: 'Jurnal',
-      icon: <BookOpenCheck className="w-5 h-5 text-teal-400 shrink-0" />,
+      id: 'ketidakhadiran',
+      label: 'Ketidakhadiran',
+      shortLabel: 'Ketidakhadiran',
+      icon: <CalendarX className="w-5 h-5 text-rose-400 shrink-0" />,
     },
     {
       id: 'eflayer',
       label: 'Update Eflayer',
       shortLabel: 'Eflayer',
       icon: <Share2 className="w-5 h-5 text-fuchsia-400 shrink-0" />,
-      badge: 'Sosmed',
-      badgeColor: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/30',
     },
     {
-      id: 'ketidakhadiran',
-      label: 'Ketidakhadiran',
-      shortLabel: 'Ketidakhadiran',
-      icon: <CalendarX className="w-5 h-5 text-rose-400 shrink-0" />,
-      badge: 'Izin/Sakit',
-      badgeColor: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
+      id: 'perangkat',
+      label: 'Perangkat Pembelajaran',
+      shortLabel: 'Perangkat',
+      icon: <FileCheck2 className="w-5 h-5 text-pink-400 shrink-0" />,
+    },
+    {
+      id: 'nilai-murid',
+      label: 'Nilai Mapel',
+      shortLabel: 'Nilai Mapel',
+      icon: <BarChart3 className="w-5 h-5 text-teal-400 shrink-0" />,
     },
     {
       id: 'penilaian',
       label: 'Penilaian Kinerja',
       shortLabel: 'Kinerja',
       icon: <Award className="w-5 h-5 text-purple-400 shrink-0" />,
-      badge: 'Rapor',
-      badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-500/30',
+    },
+    {
+      id: 'rekomendasi',
+      label: 'Rekomendasi',
+      shortLabel: 'Rekomendasi',
+      icon: <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />,
     },
     {
       id: 'data-guru',
       label: 'Data Guru & Rekap',
       shortLabel: 'Data Guru',
       icon: <Users className="w-5 h-5 text-indigo-400 shrink-0" />,
-      badge: 'Admin',
-      badgeColor: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30',
     },
     {
       id: 'db-manager',
       label: 'Pengaturan',
       shortLabel: 'Pengaturan',
       icon: <Settings className="w-5 h-5 text-emerald-400 shrink-0" />,
-      badge: 'Admin',
-      badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
     },
   ];
 
   const isAdmin = isAdminOrKepsek({ role });
   const hasDataGuruAccess = canAccessDataGuruProp ?? checkCanAccessDataGuru({ role });
+  const hasRekomendasiAccess = canAccessRekomendasiProp ?? checkCanAccessRekomendasi({ role });
 
   // Role: Tendik & OB hanya memiliki akses ke 6 menu:
   // Beranda, Kalender Pendidikan, Suara Guru, Update Eflayer, Daftar Ketidakhadiran, Penilaian Kinerja
@@ -154,6 +158,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // 1. Data Guru & Rekap: Untuk Administrator, Kepala Sekolah, dan Wakasek
     if (item.id === 'data-guru') {
       return hasDataGuruAccess;
+    }
+
+    // 1b. Rekomendasi 5 Pakar: Hanya untuk Administrator, Kepala Sekolah, dan Wakasek
+    if (item.id === 'rekomendasi') {
+      return hasRekomendasiAccess;
     }
 
     // 2. Pengaturan: Hanya untuk Administrator / Kepala Sekolah
@@ -173,7 +182,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       );
     }
 
-    // 3. Role Guru / Default: Memiliki akses ke Beranda, Perangkat, Kaldik, Usulan, Jurnal, Eflayer, Ketidakhadiran, Penilaian
+    // 3. Role Guru / Default: Memiliki akses ke Beranda, Perangkat, Kaldik, Usulan, Nilai Murid, Eflayer, Ketidakhadiran, Penilaian
     return true;
   });
 
@@ -307,23 +316,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   )}
                 </div>
 
-                {/* Badge & External indicator (Non-wrapping single line) */}
-                {!showCollapsed && (
+                {/* External indicator (Non-wrapping single line) */}
+                {!showCollapsed && item.externalUrl && (
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {item.badge && (
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-bold whitespace-nowrap border ${
-                          isActive
-                            ? 'bg-white/20 text-white border-white/30'
-                            : item.badgeColor || 'bg-white/10 text-slate-300 border-white/10'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                    {item.externalUrl && (
-                      <ExternalLink className="w-3.5 h-3.5 text-slate-400 group-hover:text-white shrink-0" />
-                    )}
+                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 group-hover:text-white shrink-0" />
                   </div>
                 )}
 
@@ -331,7 +327,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {showCollapsed && (
                   <div className="absolute left-full ml-3 px-3 py-1.5 bg-slate-900 text-white text-xs font-bold rounded-lg shadow-xl border border-white/10 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-50 hidden lg:block">
                     {item.label}
-                    {item.badge && <span className="ml-1.5 text-sky-400">({item.badge})</span>}
                   </div>
                 )}
               </button>

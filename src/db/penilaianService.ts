@@ -1,8 +1,10 @@
-import { User, SemesterType, SchoolConfig, KetidakhadiranItem } from '../types';
+import { User, SemesterType, SchoolConfig, KetidakhadiranItem, NilaiRataMuridRecord } from '../types';
 import { initialUsers, initialConfig } from './initialData';
 import { dbService } from './storage';
 import { eflyerService } from './eflayerService';
 import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
+
+export type { NilaiRataMuridRecord };
 
 export const PENILAIAN_SPREADSHEET_ID = '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU';
 export const DEFAULT_PENILAIAN_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec';
@@ -244,13 +246,16 @@ export const GAS_SCRIPT_CODE = `/**
  * SMPIT PONDOK DUTA
  * ID Spreadsheet: 1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU
  * =========================================================================
- * 6 MODUL DATABASE UTAMA TERINTEGRASI:
+ * 9 MODUL DATABASE UTAMA TERINTEGRASI:
  * 1. Sheet "Penilaian_Antar_Rekan" -> 8 Indikator Evaluasi Sikap Guru Sejawat
  * 2. Sheet "Supervisi"              -> 1a. KBM & 1b. Administrasi (Kepala/Waka Sekolah)
  * 3. Sheet "Absensi_Disiplin"       -> 2a. Hadir, 2b. Telat, 2c. Pulang, 2d. Doa, 2e. Flyer
  * 4. Sheet "Kegiatan_Yayasan"      -> 3a. Milad, 3b. Ta'lim, 3c. Sosialisasi Yayasan
  * 5. Sheet "Rapor_Diktendik"        -> Rekapitulasi Rapor Komprehensif Seluruh Guru
  * 6. Sheet "Ketidakhadiran"        -> Daftar Izin, Sakit, Cuti, & Dinas Luar Guru
+ * 7. Sheet "Analisis_AI_PKG"       -> Riwayat Analisis PKG (5 Pakar)
+ * 8. Sheet "Nilai_Rata_Murid"      -> Nilai Rata-rata Murid Kelas 7-9 (Sem 1 & 2)
+ * 9. Sheet "Rekomendasi_PKG"       -> Rencana Program Tindak Lanjut 5 Pakar Sekolah
  * =========================================================================
  * PETUNJUK INSTALASI / PEMBARUAN:
  * 1. Buka spreadsheet database:
@@ -287,7 +292,7 @@ function onOpen() {
   try {
     var ui = SpreadsheetApp.getUi();
     ui.createMenu("🌟 SMPIT Pondok Duta - Penilaian")
-      .addItem("1. Siapkan Seluruh 5 Sheet Database", "menuInitAllSheets")
+      .addItem("1. Siapkan Seluruh 9 Sheet Database", "menuInitAllSheets")
       .addSeparator()
       .addItem("2. Petunjuk Integrasi Portal Guru", "menuShowHelp")
       .addItem("3. Uji & Berikan Izin Google Drive", "testDriveAccess")
@@ -325,13 +330,16 @@ function menuInitAllSheets() {
   try {
     SpreadsheetApp.getUi().alert(
       "Sukses Inisialisasi!",
-      "Seluruh 6 Sheet Penilaian Kinerja & Presensi berhasil disiapkan:\\n\\n" +
+      "Seluruh 9 Sheet Penilaian Kinerja, Presensi, Nilai Mapel & Rekomendasi berhasil disiapkan:\\n\\n" +
       "1. Penilaian_Antar_Rekan\\n" +
       "2. Supervisi\\n" +
       "3. Absensi_Disiplin\\n" +
       "4. Kegiatan_Yayasan\\n" +
       "5. Rapor_Diktendik\\n" +
-      "6. Ketidakhadiran",
+      "6. Ketidakhadiran\\n" +
+      "7. Analisis_AI_PKG\\n" +
+      "8. Nilai_Rata_Murid\\n" +
+      "9. Rekomendasi_PKG",
       SpreadsheetApp.getUi().ButtonSet.OK
     );
   } catch (e) {}
@@ -446,7 +454,30 @@ function getAiPkgSheet(ss) {
   return getOrCreateSheet(ss, "Analisis_AI_PKG", headers, "#4C1D95");
 }
 
-// Inisialisasi ketujuh sheet
+// 8. Sheet Nilai Rata-rata Murid (Kelas 7-9, Semester 1 & 2)
+function getNilaiMuridSheet(ss) {
+  var headers = [
+    "ID", "Timestamp", "Tahun Ajaran", "NIP Guru", "Nama Guru", "Mata Pelajaran",
+    "Kelas 7 Sem 1", "Kelas 7 Sem 2",
+    "Kelas 8 Sem 1", "Kelas 8 Sem 2",
+    "Kelas 9 Sem 1", "Kelas 9 Sem 2",
+    "Rata-rata Sem 1", "Rata-rata Sem 2", "Rata-rata Total",
+    "Catatan", "Penginput"
+  ];
+  return getOrCreateSheet(ss, "Nilai_Rata_Murid", headers, "#0F766E");
+}
+
+// 9. Sheet Rekomendasi Program Pengembangan Guru (Agregasi 5 Pakar)
+function getRekomendasiSheet(ss) {
+  var headers = [
+    "Timestamp", "Tahun Ajaran", "Semester", "Total Guru Teranalisis",
+    "Rata-rata Skor PKG", "Jumlah Program", "Ringkasan Strategis",
+    "Daftar Program (Ringkas)", "Catatan Fokus Pimpinan", "Penginput", "Payload JSON"
+  ];
+  return getOrCreateSheet(ss, "Rekomendasi_PKG", headers, "#B45309");
+}
+
+// Inisialisasi kesembilan sheet
 function initAllSheets(ss) {
   getPenilaianSheet(ss);
   getSupervisiSheet(ss);
@@ -455,6 +486,8 @@ function initAllSheets(ss) {
   getRaporSheet(ss);
   getKetidakhadiranSheet(ss);
   getAiPkgSheet(ss);
+  getNilaiMuridSheet(ss);
+  getRekomendasiSheet(ss);
 }
 
 function doPost(e) {
@@ -491,7 +524,7 @@ function doPost(e) {
       initAllSheets(ss);
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
-        message: "Seluruh 5 sheet database Penilaian Kinerja Diktendik berhasil diinisialisasi!"
+        message: "Seluruh 9 sheet database Penilaian Kinerja, Presensi, Nilai Mapel & Rekomendasi PKG berhasil diinisialisasi!"
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1060,6 +1093,157 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // =========================================================================
+    // ACTION 9: SIMPAN & HAPUS NILAI RATA-RATA MURID (KELAS 7-9, SEM 1 & 2)
+    // =========================================================================
+    if (action === "saveNilaiMurid") {
+      var sheetNilai = getNilaiMuridSheet(ss);
+      var nData = data.record || data;
+      var tAjaranN = String(nData.tahun_ajaran || "2026/2027").trim();
+      var nipN = String(nData.nip || "").trim();
+      var namaN = String(nData.nama || "").trim();
+      var mapelN = String(nData.mapel || "Guru Mapel").trim();
+      var recId = String(nData.id || ("NRM-" + tAjaranN.replace(/[^0-9]/g, "") + "-" + nipN.replace(/[^a-zA-Z0-9]/g, "_") + "-" + mapelN.replace(/[^a-zA-Z0-9]/g, "_")));
+
+      var toCellNum = function(v) {
+        if (v === null || v === undefined || v === "") return "";
+        var parsed = Number(v);
+        return isFinite(parsed) ? Math.round(parsed * 100) / 100 : "";
+      };
+
+      var k7s1 = toCellNum(nData.k7_s1);
+      var k7s2 = toCellNum(nData.k7_s2);
+      var k8s1 = toCellNum(nData.k8_s1);
+      var k8s2 = toCellNum(nData.k8_s2);
+      var k9s1 = toCellNum(nData.k9_s1);
+      var k9s2 = toCellNum(nData.k9_s2);
+
+      var avgArr = function(vals) {
+        var nums = vals.filter(function(x) { return x !== "" && typeof x === "number" && isFinite(x); });
+        if (nums.length === 0) return 0;
+        var sumN = nums.reduce(function(a, b) { return a + b; }, 0);
+        return Math.round((sumN / nums.length) * 10) / 10;
+      };
+
+      var rataS1 = avgArr([k7s1, k8s1, k9s1]);
+      var rataS2 = avgArr([k7s2, k8s2, k9s2]);
+      var rataTot = avgArr([k7s1, k7s2, k8s1, k8s2, k9s1, k9s2]);
+      var catatanN = String(nData.catatan || "");
+      var penginputN = String(nData.updated_by || "Admin");
+
+      var rowsN = sheetNilai.getDataRange().getValues();
+      var foundRowN = -1;
+      for (var nr = 1; nr < rowsN.length; nr++) {
+        if (
+          String(rowsN[nr][0]).trim() === recId ||
+          (String(rowsN[nr][2]).trim() === tAjaranN &&
+            String(rowsN[nr][3]).trim() === nipN &&
+            String(rowsN[nr][5]).trim().toLowerCase() === mapelN.toLowerCase())
+        ) {
+          foundRowN = nr + 1;
+          break;
+        }
+      }
+
+      var rowValuesN = [
+        recId, timestamp, tAjaranN, nipN, namaN, mapelN,
+        k7s1, k7s2, k8s1, k8s2, k9s1, k9s2,
+        rataS1, rataS2, rataTot, catatanN, penginputN
+      ];
+      if (foundRowN > 0) {
+        sheetNilai.getRange(foundRowN, 1, 1, rowValuesN.length).setValues([rowValuesN]);
+      } else {
+        sheetNilai.appendRow(rowValuesN);
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        message: "Nilai rata-rata murid (" + mapelN + " - " + namaN + ") berhasil disimpan!",
+        id: recId
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === "deleteNilaiMurid") {
+      var sheetNilaiDel = getNilaiMuridSheet(ss);
+      var targetIdN = String(data.id || "").trim();
+      var rowsND = sheetNilaiDel.getDataRange().getValues();
+      for (var dr = rowsND.length - 1; dr >= 1; dr--) {
+        if (String(rowsND[dr][0]).trim() === targetIdN) {
+          sheetNilaiDel.deleteRow(dr + 1);
+          return ContentService.createTextOutput(JSON.stringify({
+            success: true,
+            message: "Data nilai rata-rata murid berhasil dihapus!"
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        success: false,
+        error: "ID nilai rata-rata murid tidak ditemukan."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // =========================================================================
+    // ACTION 10: SIMPAN REKOMENDASI PROGRAM PENGEMBANGAN GURU (5 PAKAR)
+    // =========================================================================
+    if (action === "saveRekomendasiPkg") {
+      var sheetRec = getRekomendasiSheet(ss);
+      var plan = data.plan || data;
+      var taRec = String(plan.tahun_ajaran || "2026/2027").trim();
+      var semRec = String(plan.semester || "Semua Semester").trim();
+      var progs = Array.isArray(plan.programRekomendasi) ? plan.programRekomendasi : [];
+      var ringkasList = [];
+      for (var rp = 0; rp < progs.length; rp++) {
+        var pr = progs[rp];
+        ringkasList.push(
+          (rp + 1) + ". [" + String(pr.jenis || "Program") + " | " + String(pr.prioritas || "Sedang") + " | " + String(pr.status || "Direncanakan") + "] " + String(pr.judul || "")
+        );
+      }
+
+      var planToStore = {};
+      for (var pk in plan) {
+        if (plan.hasOwnProperty(pk)) planToStore[pk] = plan[pk];
+      }
+      planToStore.syncedToGas = true;
+
+      var rowRec = [
+        timestamp,
+        taRec,
+        semRec,
+        Number(plan.totalTeachersEvaluated || 0),
+        Number(plan.avgTotalScore || 0),
+        progs.length,
+        String(plan.ringkasanStrategis || ""),
+        ringkasList.join("\\n"),
+        String(plan.focusNotes || ""),
+        String(data.updated_by || plan.updatedBy || "Admin"),
+        JSON.stringify(planToStore)
+      ];
+
+      var existingRecRows = sheetRec.getDataRange().getValues();
+      var foundRecRow = -1;
+      for (var rr = 1; rr < existingRecRows.length; rr++) {
+        if (
+          String(existingRecRows[rr][1]).trim() === taRec &&
+          String(existingRecRows[rr][2]).trim() === semRec
+        ) {
+          foundRecRow = rr + 1;
+          break;
+        }
+      }
+
+      if (foundRecRow > 0) {
+        sheetRec.getRange(foundRecRow, 1, 1, rowRec.length).setValues([rowRec]);
+      } else {
+        sheetRec.appendRow(rowRec);
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        message: "Rekomendasi program pengembangan guru (" + taRec + " - " + semRec + ") berhasil disimpan ke Sheet Rekomendasi_PKG!",
+        count: progs.length
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
       error: "Aksi tidak dikenali: " + action
@@ -1085,7 +1269,7 @@ function doGet(e) {
       initAllSheets(ss);
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
-        message: "Seluruh 5 sheet database Penilaian Kinerja Diktendik berhasil diinisialisasi!"
+        message: "Seluruh 9 sheet database Penilaian Kinerja, Presensi, Nilai Mapel & Rekomendasi PKG berhasil diinisialisasi!"
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1324,6 +1508,85 @@ function doGet(e) {
       });
     }
 
+    // 8. Data Nilai Rata-rata Murid
+    var sheetNilai = getNilaiMuridSheet(ss);
+    var rowsN = sheetNilai.getDataRange().getValues();
+    var dataNilaiMurid = [];
+    var toNumOrNull = function(val) {
+      if (val === "" || val === null || val === undefined) return null;
+      var num = Number(val);
+      return isFinite(num) ? Math.round(num * 100) / 100 : null;
+    };
+    for (var ni = 1; ni < rowsN.length; ni++) {
+      var rN = rowsN[ni];
+      if (!rN[0] && !rN[3]) continue;
+      dataNilaiMurid.push({
+        id: String(rN[0] || ("NRM-" + ni)),
+        updated_at: String(rN[1] || "").split(" ")[0],
+        tahun_ajaran: String(rN[2] || "2026/2027"),
+        nip: String(rN[3] || ""),
+        nama: String(rN[4] || ""),
+        mapel: String(rN[5] || ""),
+        k7_s1: toNumOrNull(rN[6]),
+        k7_s2: toNumOrNull(rN[7]),
+        k8_s1: toNumOrNull(rN[8]),
+        k8_s2: toNumOrNull(rN[9]),
+        k9_s1: toNumOrNull(rN[10]),
+        k9_s2: toNumOrNull(rN[11]),
+        rata_s1: Number(rN[12]) || 0,
+        rata_s2: Number(rN[13]) || 0,
+        rata_total: Number(rN[14]) || 0,
+        catatan: String(rN[15] || ""),
+        updated_by: String(rN[16] || "")
+      });
+    }
+
+    if (paramAction === "getNilaiMurid") {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        data: dataNilaiMurid
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 9. Data Rekomendasi Program Pengembangan Guru (5 Pakar)
+    var sheetRecGet = getRekomendasiSheet(ss);
+    var rowsRec = sheetRecGet.getDataRange().getValues();
+    var dataRekomendasiPkg = [];
+    for (var ri = 1; ri < rowsRec.length; ri++) {
+      var rRec = rowsRec[ri];
+      if (!rRec[1] && !rRec[10]) continue;
+      if (rRec[10]) {
+        try {
+          var parsedPlan = JSON.parse(String(rRec[10]));
+          if (parsedPlan && parsedPlan.tahun_ajaran) {
+            parsedPlan.syncedToGas = true;
+            dataRekomendasiPkg.push(parsedPlan);
+            continue;
+          }
+        } catch (eParseRec) {}
+      }
+      dataRekomendasiPkg.push({
+        tahun_ajaran: String(rRec[1] || "2026/2027"),
+        semester: String(rRec[2] || "Semua Semester"),
+        totalTeachersEvaluated: Number(rRec[3]) || 0,
+        avgTotalScore: Number(rRec[4]) || 0,
+        dimensionAverages: [],
+        ringkasanStrategis: String(rRec[6] || ""),
+        programRekomendasi: [],
+        focusNotes: String(rRec[8] || ""),
+        updatedBy: String(rRec[9] || ""),
+        generatedAt: String(rRec[0] || ""),
+        syncedToGas: true
+      });
+    }
+
+    if (paramAction === "getRekomendasiPkg") {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        data: dataRekomendasiPkg
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       success: true,
       message: "Data Penilaian Kinerja Diktendik berhasil dimuat",
@@ -1334,7 +1597,9 @@ function doGet(e) {
       yayasan: dataYayasan,
       rapor: dataRapor,
       ketidakhadiran: dataKetidakhadiran,
-      ai_pkg: dataAiPkg
+      ai_pkg: dataAiPkg,
+      nilai_murid: dataNilaiMurid,
+      rekomendasi_pkg: dataRekomendasiPkg
     })).setMimeType(ContentService.MimeType.JSON);
 
   } catch (err) {
@@ -1351,6 +1616,97 @@ const SUPERVISI_STORAGE_KEY = 'portal_guru_supervisi_records_clean';
 const ABSENSI_STORAGE_KEY = 'portal_guru_absensi_records_clean';
 const YAYASAN_STORAGE_KEY = 'portal_guru_yayasan_records_clean';
 const AI_PKG_STORAGE_KEY = 'portal_guru_ai_pkg_records_v1';
+const NILAI_MURID_STORAGE_KEY = 'portal_guru_nilai_rata_murid_v1';
+const PKG_RECOMMENDATION_STORAGE_KEY = 'portal_guru_pkg_recommendation_v1';
+
+export type RecommendationProgramType =
+  | 'Seminar'
+  | 'Workshop'
+  | 'Pelatihan / IHT'
+  | 'Coaching / Mentoring'
+  | 'Supervisi Kolaboratif'
+  | 'Program Karakter';
+
+export type RecommendationPriority = 'Tinggi' | 'Sedang' | 'Pengayaan';
+export type RecommendationStatus = 'Direncanakan' | 'Dijadwalkan' | 'Terlaksana';
+
+export interface PkgRecommendationProgram {
+  id: string;
+  judul: string;
+  jenis: RecommendationProgramType;
+  prioritas: RecommendationPriority;
+  dimensiTerkait: string;
+  latarBelakang: string;
+  materiUtama: string[];
+  sasaranGuru: string[];
+  narasumberSaran: string;
+  jadwalSaran: string;
+  indikatorKeberhasilan: string;
+  status: RecommendationStatus;
+  catatanTindakLanjut?: string;
+}
+
+export interface PkgSchoolRecommendationPlan {
+  tahun_ajaran: string;
+  semester: string;
+  totalTeachersEvaluated: number;
+  avgTotalScore: number;
+  dimensionAverages: Array<{
+    id: string;
+    nama: string;
+    bobot: number;
+    avgScore: number;
+  }>;
+  ringkasanStrategis: string;
+  programRekomendasi: PkgRecommendationProgram[];
+  focusNotes?: string;
+  generatedAt: string;
+  updatedBy?: string;
+  syncedToGas?: boolean;
+}
+
+export interface PkgNilaiMuridBridgeSummary {
+  periodMode: 'calendar' | 'academic';
+  periodLabel: string;
+  firstHalfLabel: string;
+  secondHalfLabel: string;
+  firstHalfGrades: { k7: number | null; k8: number | null; k9: number | null; rataRata: number };
+  secondHalfGrades: { k7: number | null; k8: number | null; k9: number | null; rataRata: number };
+  overallRataRata: number;
+  filledCount: number;
+  mapelList: string[];
+  catatanList: string[];
+}
+
+export interface PkgKetidakhadiranDetailItem {
+  tanggal: string;
+  hari: number;
+  jenis: string;
+  keterangan: string;
+  status: string;
+  adaSurat: string;
+  invalGuru?: string;
+  catatanAdmin?: string;
+}
+
+export interface PkgKetidakhadiranSummary {
+  periodLabel: string;
+  totalRecords: number;
+  totalDays: number;
+  nonTugasDays: number;
+  rejectedCount: number;
+  adaSuratCount: number;
+  tanpaSuratCount: number;
+  withInvalCount: number;
+  byJenis: {
+    sakit: { count: number; days: number };
+    izin: { count: number; days: number };
+    cuti: { count: number; days: number };
+    dinasLuar: { count: number; days: number };
+    lainnya: { count: number; days: number };
+  };
+  details: PkgKetidakhadiranDetailItem[];
+}
 
 class PenilaianService {
   private items: PenilaianItem[] = [];
@@ -1358,6 +1714,7 @@ class PenilaianService {
   private absensiItems: AbsensiRecord[] = [];
   private yayasanItems: YayasanRecord[] = [];
   private aiPkgItems: AiPkgAnalysisRecord[] = [];
+  private nilaiMuridItems: NilaiRataMuridRecord[] = [];
   private lastSyncedAt = 0;
   private lastSyncedUrl = '';
   private lastSyncedCount = 0;
@@ -1379,6 +1736,7 @@ class PenilaianService {
     this.absensiItems = this.loadAbsensiFromStorage();
     this.yayasanItems = this.loadYayasanFromStorage();
     this.aiPkgItems = this.loadAiPkgFromStorage();
+    this.nilaiMuridItems = this.loadNilaiMuridFromStorage();
   }
 
   // Reliable check if a user is Headmaster (Kepala Sekolah)
@@ -1708,13 +2066,38 @@ class PenilaianService {
             this.saveAiPkgToStorage(this.aiPkgItems);
           }
 
+          // Sync Nilai Rata-rata Murid from Spreadsheet if available
+          if (Array.isArray(json.nilai_murid)) {
+            this.nilaiMuridItems = json.nilai_murid;
+            this.saveNilaiMuridToStorage(this.nilaiMuridItems);
+          }
+
+          // Sync Rekomendasi Program 5 Pakar from Spreadsheet if available
+          if (Array.isArray(json.rekomendasi_pkg)) {
+            const remotePlans: PkgSchoolRecommendationPlan[] = json.rekomendasi_pkg
+              .filter((p: any) => p && p.tahun_ajaran && p.semester)
+              .map((p: any) => ({ ...p, syncedToGas: true }));
+
+            const localPlans = this.loadRecommendationPlans();
+            const remoteKeys = new Set(
+              remotePlans.map((p) => `${p.tahun_ajaran}__${p.semester}`)
+            );
+            // Keep unsynced local drafts that do not yet exist in sheet
+            const unsyncedLocal = localPlans.filter(
+              (lp) => !lp.syncedToGas && !remoteKeys.has(`${lp.tahun_ajaran}__${lp.semester}`)
+            );
+            this.saveRecommendationPlans([...remotePlans, ...unsyncedLocal]);
+          }
+
           const totalSynced =
             remoteItems.length +
             (json.supervisi?.length || 0) +
             (json.absensi?.length || 0) +
             (json.yayasan?.length || 0) +
             (json.ketidakhadiran?.length || 0) +
-            (json.ai_pkg?.length || 0);
+            (json.ai_pkg?.length || 0) +
+            (json.nilai_murid?.length || 0) +
+            (json.rekomendasi_pkg?.length || 0);
 
           this.lastSyncedAt = Date.now();
           this.lastSyncedUrl = targetUrl;
@@ -2606,6 +2989,570 @@ class PenilaianService {
     }
   }
 
+  // =========================================================================
+  // 6B. REKOMENDASI TINDAK LANJUT SEKOLAH (HASIL AGREGASI 5 PAKAR PKG)
+  // =========================================================================
+  private loadRecommendationPlans(): PkgSchoolRecommendationPlan[] {
+    try {
+      const saved = localStorage.getItem(PKG_RECOMMENDATION_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  }
+
+  private saveRecommendationPlans(list: PkgSchoolRecommendationPlan[]): void {
+    try {
+      localStorage.setItem(PKG_RECOMMENDATION_STORAGE_KEY, JSON.stringify(list));
+    } catch {}
+  }
+
+  public getPkgRecommendationPlan(
+    tahun_ajaran: string,
+    semester: string
+  ): PkgSchoolRecommendationPlan | undefined {
+    const list = this.loadRecommendationPlans();
+    return list.find(
+      (p) => p.tahun_ajaran === tahun_ajaran && p.semester === semester
+    );
+  }
+
+  public savePkgRecommendationPlan(
+    plan: PkgSchoolRecommendationPlan
+  ): PkgSchoolRecommendationPlan {
+    const list = this.loadRecommendationPlans();
+    const idx = list.findIndex(
+      (p) =>
+        p.tahun_ajaran === plan.tahun_ajaran && p.semester === plan.semester
+    );
+    if (idx >= 0) {
+      list[idx] = plan;
+    } else {
+      list.unshift(plan);
+    }
+    this.saveRecommendationPlans(list);
+    return plan;
+  }
+
+  public updatePkgRecommendationProgram(
+    tahun_ajaran: string,
+    semester: string,
+    programId: string,
+    updates: Partial<PkgRecommendationProgram>
+  ): PkgSchoolRecommendationPlan | undefined {
+    const plan = this.getPkgRecommendationPlan(tahun_ajaran, semester);
+    if (!plan) return undefined;
+    const updatedPlan: PkgSchoolRecommendationPlan = {
+      ...plan,
+      programRekomendasi: plan.programRekomendasi.map((prog) =>
+        prog.id === programId ? { ...prog, ...updates } : prog
+      ),
+    };
+    return this.savePkgRecommendationPlan(updatedPlan);
+  }
+
+  public addManualPkgRecommendationProgram(
+    tahun_ajaran: string,
+    semester: string,
+    program: Omit<PkgRecommendationProgram, 'id'>,
+    fallbackMeta?: {
+      totalTeachersEvaluated: number;
+      avgTotalScore: number;
+      dimensionAverages: Array<{ id: string; nama: string; bobot: number; avgScore: number }>;
+    }
+  ): PkgSchoolRecommendationPlan {
+    const existing = this.getPkgRecommendationPlan(tahun_ajaran, semester);
+    const newProg: PkgRecommendationProgram = {
+      ...program,
+      id: `REC-MAN-${Date.now()}`,
+    };
+    if (existing) {
+      return this.savePkgRecommendationPlan({
+        ...existing,
+        programRekomendasi: [newProg, ...existing.programRekomendasi],
+      });
+    }
+    return this.savePkgRecommendationPlan({
+      tahun_ajaran,
+      semester,
+      totalTeachersEvaluated: fallbackMeta?.totalTeachersEvaluated ?? 0,
+      avgTotalScore: fallbackMeta?.avgTotalScore ?? 0,
+      dimensionAverages: fallbackMeta?.dimensionAverages ?? [],
+      ringkasanStrategis: `Rencana tindak lanjut peningkatan kapasitas guru TA ${tahun_ajaran} (${semester}).`,
+      programRekomendasi: [newProg],
+      generatedAt: new Date().toISOString(),
+    });
+  }
+
+  public async savePkgRecommendationPlanToGAS(
+    plan: PkgSchoolRecommendationPlan,
+    gasUrl?: string,
+    updatedBy?: string
+  ): Promise<{ success: boolean; message: string; plan: PkgSchoolRecommendationPlan }> {
+    const localSaved = this.savePkgRecommendationPlan({
+      ...plan,
+      updatedBy: updatedBy || plan.updatedBy || 'Admin',
+    });
+
+    const targetGasUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+    if (!targetGasUrl || !targetGasUrl.startsWith('http')) {
+      return {
+        success: false,
+        message: 'URL Google Apps Script Penilaian belum dikonfigurasi. Data baru tersimpan lokal.',
+        plan: localSaved,
+      };
+    }
+
+    try {
+      this.invalidateAllReadCaches(targetGasUrl);
+      await fetch(targetGasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'saveRekomendasiPkg',
+          plan: { ...localSaved, syncedToGas: true },
+          updated_by: updatedBy || localSaved.updatedBy || 'Admin',
+        }),
+        mode: 'no-cors',
+      });
+
+      const syncedPlan = this.savePkgRecommendationPlan({
+        ...localSaved,
+        syncedToGas: true,
+      });
+
+      return {
+        success: true,
+        message: `Rekomendasi TA ${syncedPlan.tahun_ajaran} (${syncedPlan.semester}) berhasil dikirim ke Sheet "Rekomendasi_PKG" di Google Spreadsheet!`,
+        plan: syncedPlan,
+      };
+    } catch (err: any) {
+      console.warn('Gagal mengirim Rekomendasi PKG ke GAS:', err);
+      return {
+        success: false,
+        message: err?.message || 'Gagal mengirim rekomendasi ke Google Spreadsheet.',
+        plan: localSaved,
+      };
+    }
+  }
+
+  public deletePkgRecommendationProgram(
+    tahun_ajaran: string,
+    semester: string,
+    programId: string
+  ): PkgSchoolRecommendationPlan | undefined {
+    const plan = this.getPkgRecommendationPlan(tahun_ajaran, semester);
+    if (!plan) return undefined;
+    const updatedPlan: PkgSchoolRecommendationPlan = {
+      ...plan,
+      syncedToGas: false,
+      programRekomendasi: plan.programRekomendasi.filter((p) => p.id !== programId),
+    };
+    return this.savePkgRecommendationPlan(updatedPlan);
+  }
+
+  // =========================================================================
+  // 7. NILAI RATA-RATA MURID (KELAS 7-9, SEMESTER 1 & 2) + JEMBATAN PKG
+  // =========================================================================
+  private loadNilaiMuridFromStorage(): NilaiRataMuridRecord[] {
+    try {
+      const saved = localStorage.getItem(NILAI_MURID_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  }
+
+  private saveNilaiMuridToStorage(list: NilaiRataMuridRecord[]): void {
+    try {
+      localStorage.setItem(NILAI_MURID_STORAGE_KEY, JSON.stringify(list));
+    } catch {}
+  }
+
+  private avgNullableScores(values: Array<number | null | undefined>): number {
+    const valid = values.filter(
+      (v): v is number => v !== null && v !== undefined && Number.isFinite(v) && v > 0
+    );
+    if (valid.length === 0) return 0;
+    const sum = valid.reduce((a, b) => a + b, 0);
+    return Math.round((sum / valid.length) * 10) / 10;
+  }
+
+  public getNilaiMuridList(tahunAjaran?: string): NilaiRataMuridRecord[] {
+    return this.nilaiMuridItems.filter(
+      (item) => !tahunAjaran || item.tahun_ajaran === tahunAjaran
+    );
+  }
+
+  public getAllNilaiMurid(): NilaiRataMuridRecord[] {
+    return [...this.nilaiMuridItems];
+  }
+
+  public async saveNilaiMurid(
+    input: Omit<NilaiRataMuridRecord, 'id' | 'rata_s1' | 'rata_s2' | 'rata_total'> & { id?: string },
+    gasUrl?: string
+  ): Promise<NilaiRataMuridRecord> {
+    const sanitizeVal = (v: number | null | undefined): number | null => {
+      if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) return null;
+      return Math.min(100, Math.max(0, Math.round(v * 100) / 100));
+    };
+
+    const k7_s1 = sanitizeVal(input.k7_s1);
+    const k7_s2 = sanitizeVal(input.k7_s2);
+    const k8_s1 = sanitizeVal(input.k8_s1);
+    const k8_s2 = sanitizeVal(input.k8_s2);
+    const k9_s1 = sanitizeVal(input.k9_s1);
+    const k9_s2 = sanitizeVal(input.k9_s2);
+
+    const rata_s1 = this.avgNullableScores([k7_s1, k8_s1, k9_s1]);
+    const rata_s2 = this.avgNullableScores([k7_s2, k8_s2, k9_s2]);
+    const rata_total = this.avgNullableScores([k7_s1, k7_s2, k8_s1, k8_s2, k9_s1, k9_s2]);
+
+    const cleanTa = (input.tahun_ajaran || '2026/2027').trim();
+    const cleanNip = (input.nip || '').trim();
+    const cleanMapel = (input.mapel || 'Guru Mapel').trim();
+    const generatedId =
+      input.id ||
+      `NRM-${cleanTa.replace(/[^0-9]/g, '')}-${cleanNip.replace(/[^a-zA-Z0-9]/g, '_')}-${cleanMapel.replace(/[^a-zA-Z0-9]/g, '_')}`;
+
+    const record: NilaiRataMuridRecord = {
+      id: generatedId,
+      tahun_ajaran: cleanTa,
+      nip: cleanNip,
+      nama: (input.nama || '').trim(),
+      mapel: cleanMapel,
+      k7_s1,
+      k7_s2,
+      k8_s1,
+      k8_s2,
+      k9_s1,
+      k9_s2,
+      rata_s1,
+      rata_s2,
+      rata_total,
+      catatan: (input.catatan || '').trim(),
+      updated_at: new Date().toISOString().split('T')[0],
+      updated_by: input.updated_by || 'Admin',
+    };
+
+    const idx = this.nilaiMuridItems.findIndex(
+      (r) =>
+        r.id === record.id ||
+        (r.tahun_ajaran === record.tahun_ajaran &&
+          r.nip === record.nip &&
+          r.mapel.toLowerCase() === record.mapel.toLowerCase())
+    );
+    if (idx >= 0) {
+      this.nilaiMuridItems[idx] = record;
+    } else {
+      this.nilaiMuridItems.unshift(record);
+    }
+    this.saveNilaiMuridToStorage(this.nilaiMuridItems);
+
+    const targetGasUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+    if (targetGasUrl && targetGasUrl.startsWith('http')) {
+      this.invalidateAllReadCaches(targetGasUrl);
+      try {
+        await fetch(targetGasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'saveNilaiMurid', record }),
+          mode: 'no-cors',
+        });
+      } catch (e) {
+        console.warn('Sync NilaiMurid to GAS notice:', e);
+      }
+    }
+
+    return record;
+  }
+
+  public async deleteNilaiMurid(id: string, gasUrl?: string): Promise<void> {
+    this.nilaiMuridItems = this.nilaiMuridItems.filter((r) => r.id !== id);
+    this.saveNilaiMuridToStorage(this.nilaiMuridItems);
+
+    const targetGasUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
+    if (targetGasUrl && targetGasUrl.startsWith('http')) {
+      this.invalidateAllReadCaches(targetGasUrl);
+      try {
+        await fetch(targetGasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'deleteNilaiMurid', id }),
+          mode: 'no-cors',
+        });
+      } catch (e) {
+        console.warn('Delete NilaiMurid in GAS notice:', e);
+      }
+    }
+  }
+
+  /**
+   * Menghitung acuan Nilai Rata-rata Murid untuk Analisis PKG.
+   * Mendukung 2 model periode:
+   * - Calendar Year ("cal:2027"): Jan–Jun YYYY (Sem 2 TA (YYYY-1)/YYYY) + Jul–Des YYYY (Sem 1 TA YYYY/(YYYY+1))
+   * - Academic Year ("ta:2026/2027"): Sem 1 & Sem 2 dalam satu Tahun Ajaran yang sama
+   */
+  public getPkgNilaiMuridSummary(
+    nip: string,
+    periodKey: string
+  ): PkgNilaiMuridBridgeSummary {
+    const teacherRecords = this.nilaiMuridItems.filter((r) => r.nip === nip);
+    const mergeGradeValues = (
+      records: NilaiRataMuridRecord[],
+      key: 'k7_s1' | 'k7_s2' | 'k8_s1' | 'k8_s2' | 'k9_s1' | 'k9_s2'
+    ): number | null => {
+      const vals = records
+        .map((r) => r[key])
+        .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v) && v > 0);
+      if (vals.length === 0) return null;
+      return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+    };
+
+    if (periodKey.startsWith('cal:')) {
+      const yearNum = Number(periodKey.replace('cal:', '').trim()) || 2027;
+      const firstTa = `${yearNum - 1}/${yearNum}`;
+      const secondTa = `${yearNum}/${yearNum + 1}`;
+
+      const recsFirst = teacherRecords.filter((r) => r.tahun_ajaran === firstTa);
+      const recsSecond = teacherRecords.filter((r) => r.tahun_ajaran === secondTa);
+
+      // Paruh 1 (Jan–Jun YYYY) = Semester 2 TA (YYYY-1)/YYYY
+      const k7First = mergeGradeValues(recsFirst, 'k7_s2');
+      const k8First = mergeGradeValues(recsFirst, 'k8_s2');
+      const k9First = mergeGradeValues(recsFirst, 'k9_s2');
+      const rataFirst = this.avgNullableScores([k7First, k8First, k9First]);
+
+      // Paruh 2 (Jul–Des YYYY) = Semester 1 TA YYYY/(YYYY+1)
+      const k7Second = mergeGradeValues(recsSecond, 'k7_s1');
+      const k8Second = mergeGradeValues(recsSecond, 'k8_s1');
+      const k9Second = mergeGradeValues(recsSecond, 'k9_s1');
+      const rataSecond = this.avgNullableScores([k7Second, k8Second, k9Second]);
+
+      const allSlots = [k7First, k8First, k9First, k7Second, k8Second, k9Second];
+      const filledCount = allSlots.filter((v) => v !== null && v > 0).length;
+      const overallRataRata = this.avgNullableScores(allSlots);
+
+      const usedRecs = [...recsFirst, ...recsSecond];
+      const mapelList = Array.from(new Set(usedRecs.map((r) => r.mapel).filter(Boolean)));
+      const catatanList = Array.from(new Set(usedRecs.map((r) => r.catatan || '').filter(Boolean)));
+
+      return {
+        periodMode: 'calendar',
+        periodLabel: `Tahun Kalender ${yearNum} (Jan–Des ${yearNum})`,
+        firstHalfLabel: `Jan–Jun ${yearNum} (Sem 2 TA ${firstTa})`,
+        secondHalfLabel: `Jul–Des ${yearNum} (Sem 1 TA ${secondTa})`,
+        firstHalfGrades: { k7: k7First, k8: k8First, k9: k9First, rataRata: rataFirst },
+        secondHalfGrades: { k7: k7Second, k8: k8Second, k9: k9Second, rataRata: rataSecond },
+        overallRataRata,
+        filledCount,
+        mapelList,
+        catatanList,
+      };
+    }
+
+    // Mode Tahun Ajaran Tunggal ("ta:2026/2027")
+    const ta = periodKey.replace('ta:', '').trim() || '2026/2027';
+    const recsTa = teacherRecords.filter((r) => r.tahun_ajaran === ta);
+    const k7First = mergeGradeValues(recsTa, 'k7_s1');
+    const k8First = mergeGradeValues(recsTa, 'k8_s1');
+    const k9First = mergeGradeValues(recsTa, 'k9_s1');
+    const rataFirst = this.avgNullableScores([k7First, k8First, k9First]);
+
+    const k7Second = mergeGradeValues(recsTa, 'k7_s2');
+    const k8Second = mergeGradeValues(recsTa, 'k8_s2');
+    const k9Second = mergeGradeValues(recsTa, 'k9_s2');
+    const rataSecond = this.avgNullableScores([k7Second, k8Second, k9Second]);
+
+    const allSlots = [k7First, k8First, k9First, k7Second, k8Second, k9Second];
+    const filledCount = allSlots.filter((v) => v !== null && v > 0).length;
+    const overallRataRata = this.avgNullableScores(allSlots);
+
+    return {
+      periodMode: 'academic',
+      periodLabel: `Tahun Ajaran ${ta} (Sem 1 & Sem 2)`,
+      firstHalfLabel: `Semester 1 (TA ${ta})`,
+      secondHalfLabel: `Semester 2 (TA ${ta})`,
+      firstHalfGrades: { k7: k7First, k8: k8First, k9: k9First, rataRata: rataFirst },
+      secondHalfGrades: { k7: k7Second, k8: k8Second, k9: k9Second, rataRata: rataSecond },
+      overallRataRata,
+      filledCount,
+      mapelList: Array.from(new Set(recsTa.map((r) => r.mapel).filter(Boolean))),
+      catatanList: Array.from(new Set(recsTa.map((r) => r.catatan || '').filter(Boolean))),
+    };
+  }
+
+  /**
+   * Menghitung rekapitulasi jumlah ketidakhadiran selama 1 tahun penuh
+   * beserta rincian jenis, status surat bukti, guru pengganti, dan alasan/keterangan
+   * untuk dijadikan acuan Analisis PKG.
+   */
+  public getPkgKetidakhadiranSummary(
+    teacher: Pick<User, 'nip' | 'nama' | 'nip_aliases'>,
+    periodKey: string
+  ): PkgKetidakhadiranSummary {
+    const parseYmdDate = (raw?: string): Date | null => {
+      if (!raw) return null;
+      const s = String(raw).trim();
+      if (!s) return null;
+      const ymd = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+      if (ymd) {
+        return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+      }
+      const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+      if (dmy) {
+        return new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+      }
+      const parsed = new Date(s);
+      return Number.isNaN(parsed.getTime()) ? null : new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+    };
+
+    let startDate: Date;
+    let endDate: Date;
+    let periodLabel: string;
+
+    if (periodKey.startsWith('cal:')) {
+      const yr = Number(periodKey.replace('cal:', '').trim()) || new Date().getFullYear();
+      startDate = new Date(yr, 0, 1);
+      endDate = new Date(yr, 11, 31);
+      periodLabel = `1 Tahun Kalender ${yr} (Jan–Des ${yr})`;
+    } else {
+      const ta = periodKey.replace('ta:', '').trim() || '2026/2027';
+      const m = ta.match(/(\d{4})\s*\/\s*(\d{4})/);
+      const startYr = m ? Number(m[1]) : 2026;
+      const endYr = m ? Number(m[2]) : startYr + 1;
+      startDate = new Date(startYr, 6, 1); // 1 Juli
+      endDate = new Date(endYr, 5, 30); // 30 Juni
+      periodLabel = `1 Tahun Ajaran ${ta} (Jul ${startYr}–Jun ${endYr})`;
+    }
+
+    const normalizeNip = (v?: string) => (v || '').replace(/^T-|^USR-/i, '').trim().toLowerCase();
+    const targetNips = new Set(
+      [teacher.nip, ...(teacher.nip_aliases || [])].map(normalizeNip).filter(Boolean)
+    );
+    const targetName = (teacher.nama || '').trim().toLowerCase();
+
+    const allItems = dbService.getKetidakhadiranList();
+    const matchedTeacherItems = allItems.filter((item) => {
+      const itemNipNorm = normalizeNip(item.nip);
+      if (itemNipNorm && targetNips.has(itemNipNorm)) return true;
+      if (!itemNipNorm && targetName) {
+        const itemName = (item.nama || '').trim().toLowerCase();
+        return itemName === targetName;
+      }
+      return false;
+    });
+
+    const summary: PkgKetidakhadiranSummary = {
+      periodLabel,
+      totalRecords: 0,
+      totalDays: 0,
+      nonTugasDays: 0,
+      rejectedCount: 0,
+      adaSuratCount: 0,
+      tanpaSuratCount: 0,
+      withInvalCount: 0,
+      byJenis: {
+        sakit: { count: 0, days: 0 },
+        izin: { count: 0, days: 0 },
+        cuti: { count: 0, days: 0 },
+        dinasLuar: { count: 0, days: 0 },
+        lainnya: { count: 0, days: 0 },
+      },
+      details: [],
+    };
+
+    const collected: Array<{ sortMs: number; item: PkgKetidakhadiranDetailItem }> = [];
+
+    for (const item of matchedTeacherItems) {
+      const dStart = parseYmdDate(item.tanggal_awal);
+      if (!dStart) continue;
+      if (dStart < startDate || dStart > endDate) continue;
+
+      if (item.status === 'Ditolak') {
+        summary.rejectedCount += 1;
+        continue;
+      }
+
+      const dEndParsed = parseYmdDate(item.tanggal_akhir);
+      const dEnd = dEndParsed && dEndParsed >= dStart ? dEndParsed : dStart;
+      const diffMs = dEnd.getTime() - dStart.getTime();
+      const days = Math.min(90, Math.max(1, Math.round(diffMs / 86_400_000) + 1));
+
+      summary.totalRecords += 1;
+      summary.totalDays += days;
+
+      const jenisLower = (item.jenis || '').toLowerCase();
+      if (jenisLower.includes('sakit')) {
+        summary.byJenis.sakit.count += 1;
+        summary.byJenis.sakit.days += days;
+        summary.nonTugasDays += days;
+      } else if (jenisLower.includes('dinas')) {
+        summary.byJenis.dinasLuar.count += 1;
+        summary.byJenis.dinasLuar.days += days;
+      } else if (jenisLower.includes('cuti')) {
+        summary.byJenis.cuti.count += 1;
+        summary.byJenis.cuti.days += days;
+        summary.nonTugasDays += days;
+      } else if (jenisLower.includes('izin')) {
+        summary.byJenis.izin.count += 1;
+        summary.byJenis.izin.days += days;
+        summary.nonTugasDays += days;
+      } else {
+        summary.byJenis.lainnya.count += 1;
+        summary.byJenis.lainnya.days += days;
+        summary.nonTugasDays += days;
+      }
+
+      const hasSurat =
+        Boolean(item.surat_bukti_url && item.surat_bukti_url.trim()) ||
+        (item.ada_surat || '').toLowerCase().includes('ada surat') ||
+        (item.ada_surat || '').toLowerCase() === 'ada';
+      if (hasSurat) {
+        summary.adaSuratCount += 1;
+      } else {
+        summary.tanpaSuratCount += 1;
+      }
+
+      const invalText = (item.inval_guru || '').trim();
+      if (
+        invalText &&
+        invalText !== '-' &&
+        !invalText.toLowerCase().includes('tidak ada')
+      ) {
+        summary.withInvalCount += 1;
+      }
+
+      const isSingleDay = !item.tanggal_akhir || item.tanggal_akhir === item.tanggal_awal;
+      collected.push({
+        sortMs: dStart.getTime(),
+        item: {
+          tanggal: isSingleDay
+            ? item.tanggal_awal
+            : `${item.tanggal_awal} s.d ${item.tanggal_akhir}`,
+          hari: days,
+          jenis: item.jenis || 'Lainnya',
+          keterangan: (item.keterangan || '').trim() || '(Tanpa keterangan rinci)',
+          status: item.status || 'Menunggu Verifikasi',
+          adaSurat: hasSurat ? 'Ada Surat' : 'Tidak Ada',
+          invalGuru: invalText || undefined,
+          catatanAdmin: (item.catatan_admin || '').trim() || undefined,
+        },
+      });
+    }
+
+    summary.details = collected
+      .sort((a, b) => b.sortMs - a.sortMs)
+      .slice(0, 30)
+      .map((entry) => entry.item);
+
+    return summary;
+  }
+
   // Reset all records to empty array (0 items)
   public resetToDefault(): void {
     this.items = [];
@@ -2613,11 +3560,13 @@ class PenilaianService {
     this.absensiItems = [];
     this.yayasanItems = [];
     this.aiPkgItems = [];
+    this.nilaiMuridItems = [];
     this.saveToStorage([]);
     this.saveSupervisiToStorage([]);
     this.saveAbsensiToStorage([]);
     this.saveYayasanToStorage([]);
     this.saveAiPkgToStorage([]);
+    this.saveNilaiMuridToStorage([]);
   }
 
   // Clear all cached penilaian items
@@ -2627,11 +3576,13 @@ class PenilaianService {
     this.absensiItems = [];
     this.yayasanItems = [];
     this.aiPkgItems = [];
+    this.nilaiMuridItems = [];
     this.saveToStorage([]);
     this.saveSupervisiToStorage([]);
     this.saveAbsensiToStorage([]);
     this.saveYayasanToStorage([]);
     this.saveAiPkgToStorage([]);
+    this.saveNilaiMuridToStorage([]);
   }
 }
 

@@ -3,6 +3,7 @@ import { ShieldCheck, CheckCircle2, AlertCircle, Save, User, Lock, Award, BookOp
 import { User as UserType, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService } from '../../db/penilaianService';
 import { dbService } from '../../db/storage';
+import { DecimalScoreInput } from './DecimalScoreInput';
 
 interface SupervisiTabProps {
   currentUser: UserType | null;
@@ -251,9 +252,9 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
         </div>
       ) : (
         /* TAMPILAN ADMIN / KEPSEK / WAKIL KEPSEK (BISA INPUT & KELOLA SELURUH GURU) */
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left: Input Form */}
-          <div className="lg:col-span-1 bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
+          <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
             <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-purple-600" />
               <span>Form Nilai Supervisi</span>
@@ -284,14 +285,11 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                   </label>
                   <span className="text-xs font-black text-purple-700">{kbm} / 100</span>
                 </div>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value={kbm || ''}
-                  onChange={(e) => setKbm(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={kbm}
+                  onChange={setKbm}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-purple-600 outline-none"
                 />
               </div>
@@ -322,7 +320,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                   />
                   <Lock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 </div>
-                <div className="flex items-center justify-between text-[11px] pt-0.5 text-slate-500">
+                <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] pt-0.5 text-slate-500">
                   <span>
                     Upload Perangkat: <strong className="text-slate-800 font-bold">{teacherProgress?.filledSlots || 0}</strong> dari {teacherProgress?.totalSlots || 36} kategori
                   </span>
@@ -333,15 +331,20 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Catatan Supervisi (Opsional)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Catatan Supervisi (Opsional)
+                  </label>
+                  <span className="text-[10px] text-slate-400">
+                    Tarik sudut kanan bawah untuk ubah ukuran
+                  </span>
+                </div>
                 <textarea
-                  rows={2}
+                  rows={4}
                   value={catatan}
                   onChange={(e) => setCatatan(e.target.value)}
                   placeholder="Tuliskan catatan tindak lanjut..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:border-purple-600 outline-none resize-none"
+                  className="w-full min-w-full max-w-[90vw] min-h-[110px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs leading-relaxed text-slate-800 focus:border-purple-600 outline-none resize relative z-10"
                 />
               </div>
 
@@ -373,7 +376,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
           </div>
 
           {/* Right: Rekapitulasi Tabel Supervisi Seluruh Guru */}
-          <div className="lg:col-span-2 bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
+          <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 shadow-xs p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-sm font-black text-slate-900">

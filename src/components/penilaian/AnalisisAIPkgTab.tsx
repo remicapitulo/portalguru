@@ -25,6 +25,9 @@ import {
   Building2,
   Award,
   Scale,
+  BarChart3,
+  CalendarDays,
+  CalendarX,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -36,6 +39,12 @@ import {
   PENILAIAN_SPREADSHEET_ID,
 } from '../../db/penilaianService';
 import { dbService } from '../../db/storage';
+
+const cleanListItem = (raw: string): string =>
+  String(raw || '')
+    .replace(/^\s*(?:[•●▪◦\-*–—]+|\d+[.)])\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 interface AnalisisAIPkgTabProps {
   currentUser: User | null;
@@ -161,6 +170,44 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
   const [notesMap, setNotesMap] = useState<Record<string, string>>(() => loadNotesMap());
   const [localVersion, setLocalVersion] = useState(0);
 
+  const pkgPeriodOptions = useMemo(() => {
+    const match = String(academicYear || '2026/2027').match(/(\d{4})/);
+    const startYear = match ? Number(match[1]) : 2026;
+    const calA = startYear;
+    const calB = startYear + 1;
+    return [
+      {
+        key: `cal:${calA}`,
+        label: `Kalender PKG ${calA} (Jan–Des ${calA})`,
+        detail: `Sem 2 TA ${calA - 1}/${calA} (Jan–Jun) + Sem 1 TA ${calA}/${calA + 1} (Jul–Des)`,
+      },
+      {
+        key: `cal:${calB}`,
+        label: `Kalender PKG ${calB} (Jan–Des ${calB})`,
+        detail: `Sem 2 TA ${calA}/${calB} (Jan–Jun) + Sem 1 TA ${calB}/${calB + 1} (Jul–Des)`,
+      },
+      {
+        key: `ta:${academicYear}`,
+        label: `Satu Tahun Ajaran ${academicYear}`,
+        detail: `Sem 1 + Sem 2 dalam TA ${academicYear}`,
+      },
+    ];
+  }, [academicYear]);
+
+  const [nilaiMuridPeriodKey, setNilaiMuridPeriodKey] = useState<string>(() => {
+    const match = String(academicYear || '2026/2027').match(/(\d{4})/);
+    const startYear = match ? Number(match[1]) : 2026;
+    return semester === 'Semester 2' ? `cal:${startYear + 1}` : `cal:${startYear}`;
+  });
+
+  React.useEffect(() => {
+    const match = String(academicYear || '2026/2027').match(/(\d{4})/);
+    const startYear = match ? Number(match[1]) : 2026;
+    setNilaiMuridPeriodKey(
+      semester === 'Semester 2' ? `cal:${startYear + 1}` : `cal:${startYear}`
+    );
+  }, [academicYear, semester]);
+
   const [analyzingNip, setAnalyzingNip] = useState<string | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{
     running: boolean;
@@ -231,6 +278,23 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
   const activeRapor = activeTeacherRow?.rapor || null;
   const activeAnalysis = activeTeacherRow?.aiResult || null;
 
+  const activeNilaiMurid = useMemo(() => {
+    if (!activeTeacher) return null;
+    return penilaianService.getPkgNilaiMuridSummary(activeTeacher.nip, nilaiMuridPeriodKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTeacher?.nip, nilaiMuridPeriodKey, refreshTrigger, localVersion]);
+
+  const activeKetidakhadiran = useMemo(() => {
+    if (!activeTeacher) return null;
+    return penilaianService.getPkgKetidakhadiranSummary(activeTeacher, nilaiMuridPeriodKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTeacher?.nip, activeTeacher?.nama, nilaiMuridPeriodKey, refreshTrigger, localVersion]);
+
+  const activePeriodOption = useMemo(
+    () => pkgPeriodOptions.find((o) => o.key === nilaiMuridPeriodKey) || pkgPeriodOptions[0],
+    [pkgPeriodOptions, nilaiMuridPeriodKey]
+  );
+
   const noteKey = activeTeacher
     ? `${academicYear}__${semester}__${activeTeacher.nip}`
     : '';
@@ -250,11 +314,8 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
     const yayRec = penilaianService.getYayasan(t.nip, academicYear, semester);
     const peerReport = penilaianService.calculateTeacherReport(t, academicYear, semester);
     const perangkat = dbService.calculateTeacherProgress(t.nip);
-    const ketidakhadiran = dbService.getKetidakhadiranList(t.nip);
-    const allJurnals = dbService.getJurnalList();
-    const jurnalCount = allJurnals.filter(
-      (j) => j.teacher_id === t.nip || j.teacher_id === t.id
-    ).length;
+    const nilaiMuridSummary = penilaianService.getPkgNilaiMuridSummary(t.nip, nilaiMuridPeriodKey);
+    const ketidakhadiranSummary = penilaianService.getPkgKetidakhadiranSummary(t, nilaiMuridPeriodKey);
 
     const peerNotes = [
       ...(peerReport.peerReviews || []).map((r) => r.catatan || ''),
@@ -304,8 +365,9 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
               breakdown: perangkat.breakdown,
             }
           : { percentage: 0, filledSlots: 0, totalSlots: 36, breakdown: {} },
-        ketidakhadiranCount: ketidakhadiran.length,
-        jurnalCount,
+        ketidakhadiranCount: ketidakhadiranSummary.totalRecords,
+        ketidakhadiranSummary,
+        nilaiMurid: nilaiMuridSummary,
       },
       extraNotes: noteText,
     };
@@ -480,13 +542,13 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
       ),
       ``,
       `KEKUATAN UTAMA:`,
-      ...activeAnalysis.kekuatanUtama.map((k) => `- ${k}`),
+      ...activeAnalysis.kekuatanUtama.map((k, idx) => `${idx + 1}. ${cleanListItem(k)}`),
       ``,
       `AREA PERBAIKAN PRIORITAS:`,
-      ...activeAnalysis.areaPerbaikan.map((a) => `- ${a}`),
+      ...activeAnalysis.areaPerbaikan.map((a, idx) => `${idx + 1}. ${cleanListItem(a)}`),
       ``,
       `REKOMENDASI TINDAK LANJUT:`,
-      ...activeAnalysis.rekomendasiTindakLanjut.map((r) => `- ${r}`),
+      ...activeAnalysis.rekomendasiTindakLanjut.map((r, idx) => `${idx + 1}. ${cleanListItem(r)}`),
     ];
 
     if (activeAnalysis.extraNotes) {
@@ -653,13 +715,15 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
         `${p.bobot}%`,
         `${p.skor}`,
         `+${p.kontribusi}`,
-        p.poinKunci ? `${p.analisis}\n• Fokus: ${p.poinKunci}` : p.analisis,
+        p.poinKunci
+          ? `${p.analisis}\n\nFokus Penguatan: ${cleanListItem(p.poinKunci)}`
+          : p.analisis,
       ]),
       startY: curY,
       theme: 'grid',
       styles: {
         fontSize: 7,
-        cellPadding: 1.8,
+        cellPadding: 2,
         lineColor: [203, 213, 225],
         lineWidth: 0.15,
         textColor: [30, 41, 59],
@@ -684,31 +748,62 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
 
     curY = ((doc as any).lastAutoTable?.finalY || curY + 50) + 4;
 
-    // 6. KEKUATAN, AREA PERBAIKAN, REKOMENDASI
+    // 6. KEKUATAN, AREA PERBAIKAN, REKOMENDASI (dengan indentasi gantung & penomoran rapi)
+    const aspekCol0Width = 44;
+    const aspekCol1Width = 138;
+    const cellPadX = 3;
+    const cellPadY = 2.6;
+    const markerWidth = 5.5;
+    const itemTextMaxWidth = aspekCol1Width - cellPadX * 2 - markerWidth;
+    const itemFontSize = 7.2;
+    const lineHeightMm = 3.25;
+    const itemGapMm = 1.6;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(itemFontSize);
+
+    interface BulletRowLayout {
+      wrappedItems: { num: string; lines: string[] }[];
+      requiredHeight: number;
+    }
+
+    const buildBulletLayout = (items: string[]): BulletRowLayout => {
+      const cleaned = items.map(cleanListItem).filter(Boolean);
+      if (cleaned.length === 0) {
+        return { wrappedItems: [], requiredHeight: 9 };
+      }
+      const wrappedItems = cleaned.map((item, idx) => ({
+        num: `${idx + 1}.`,
+        lines: doc.splitTextToSize(item, itemTextMaxWidth) as string[],
+      }));
+      const totalLines = wrappedItems.reduce((sum, it) => sum + it.lines.length, 0);
+      const totalGaps = Math.max(0, wrappedItems.length - 1) * itemGapMm;
+      const requiredHeight = cellPadY * 2 + totalLines * lineHeightMm + totalGaps + 0.6;
+      return { wrappedItems, requiredHeight };
+    };
+
+    const bulletLayoutByRow = new Map<number, BulletRowLayout>([
+      [0, buildBulletLayout(activeAnalysis.kekuatanUtama)],
+      [1, buildBulletLayout(activeAnalysis.areaPerbaikan)],
+      [2, buildBulletLayout(activeAnalysis.rekomendasiTindakLanjut)],
+    ]);
+
     autoTable(doc, {
       head: [['Aspek Evaluasi Strategis', 'Uraian Butir Hasil Analisis']],
       body: [
-        [
-          'Kekuatan Utama',
-          activeAnalysis.kekuatanUtama.map((k) => `• ${k}`).join('\n') || '-',
-        ],
-        [
-          'Area Perbaikan Prioritas',
-          activeAnalysis.areaPerbaikan.map((a) => `• ${a}`).join('\n') || '-',
-        ],
-        [
-          'Rekomendasi Tindak Lanjut',
-          activeAnalysis.rekomendasiTindakLanjut.map((r) => `• ${r}`).join('\n') || '-',
-        ],
+        ['Kekuatan Utama', ''],
+        ['Area Perbaikan Prioritas', ''],
+        ['Rekomendasi Tindak Lanjut', ''],
         ...(activeAnalysis.extraNotes
           ? [['Catatan Observasi / Kepala Sekolah', activeAnalysis.extraNotes]]
           : []),
       ],
       startY: curY,
       theme: 'grid',
+      rowPageBreak: 'avoid',
       styles: {
-        fontSize: 7,
-        cellPadding: 1.8,
+        fontSize: itemFontSize,
+        cellPadding: { top: 2.8, right: 3, bottom: 2.8, left: 3 },
         lineColor: [203, 213, 225],
         lineWidth: 0.15,
         textColor: [30, 41, 59],
@@ -718,11 +813,54 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
         fillColor: [241, 245, 249],
         textColor: [15, 23, 42],
         fontStyle: 'bold',
-        fontSize: 7.2,
+        fontSize: 7.4,
       },
       columnStyles: {
-        0: { cellWidth: 44, fontStyle: 'bold', fillColor: [248, 250, 252] },
-        1: { cellWidth: 138 },
+        0: { cellWidth: aspekCol0Width, fontStyle: 'bold', fillColor: [248, 250, 252] },
+        1: { cellWidth: aspekCol1Width },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.column.index === 1) {
+          const layout = bulletLayoutByRow.get(data.row.index);
+          if (layout) {
+            data.cell.text = [];
+            data.cell.styles.minCellHeight = layout.requiredHeight;
+          }
+        }
+      },
+      didDrawCell: (data) => {
+        if (data.section === 'body' && data.column.index === 1) {
+          const layout = bulletLayoutByRow.get(data.row.index);
+          if (!layout) return;
+
+          const startX = data.cell.x + cellPadX;
+          const textX = startX + markerWidth;
+          let cursorY = data.cell.y + cellPadY + 2.1;
+
+          if (layout.wrappedItems.length === 0) {
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(itemFontSize);
+            doc.setTextColor(100, 116, 139);
+            doc.text('-', startX, cursorY);
+            return;
+          }
+
+          layout.wrappedItems.forEach((item) => {
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(itemFontSize);
+            doc.setTextColor(51, 65, 85);
+            doc.text(item.num, startX, cursorY);
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(itemFontSize);
+            doc.setTextColor(30, 41, 59);
+            item.lines.forEach((line, lineIdx) => {
+              doc.text(line, textX, cursorY + lineIdx * lineHeightMm);
+            });
+
+            cursorY += item.lines.length * lineHeightMm + itemGapMm;
+          });
+        }
       },
     });
 
@@ -932,8 +1070,8 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                   />
                   <span>
                     {syncingGas
-                      ? 'Menyimpan ke GAS...'
-                      : `Simpan Riwayat ke GAS (${analyzedCount})`}
+                      ? 'Menyimpan Analisis...'
+                      : `Simpan Analisis (${analyzedCount})`}
                   </span>
                 </button>
               </>
@@ -1167,8 +1305,36 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                   </div>
                 </div>
 
+                {/* Selector Periode Acuan 1 Tahun (Nilai Mapel + Ketidakhadiran 1 Tahun) */}
+                <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-teal-100 text-teal-700 flex items-center justify-center shrink-0 mt-0.5">
+                      <CalendarDays className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-teal-950">
+                        Periode Acuan 1 Tahun PKG (Nilai Mapel &amp; Ketidakhadiran)
+                      </p>
+                      <p className="text-[11px] text-teal-800/90 mt-0.5">
+                        {activePeriodOption.detail} • Rekap ketidakhadiran 1 tahun penuh ikut dianalisis
+                      </p>
+                    </div>
+                  </div>
+                  <select
+                    value={nilaiMuridPeriodKey}
+                    onChange={(e) => setNilaiMuridPeriodKey(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-teal-300 bg-white text-xs font-bold text-teal-950 focus:border-teal-600 outline-none cursor-pointer shrink-0"
+                  >
+                    {pkgPeriodOptions.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {/* Auto-Pulled Integrated Metrics */}
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                   <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200/80">
                     <div className="flex items-center gap-1.5 text-[10px] font-bold text-purple-700 uppercase">
                       <ShieldCheck className="w-3.5 h-3.5" />
@@ -1191,9 +1357,9 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                     <p className="text-lg font-black text-blue-950 font-mono mt-1">
                       {activeRapor.absensi.rataRata || '-'}
                     </p>
-                    <p className="text-[10px] text-blue-700 mt-0.5">
-                      Hadir: {activeRapor.absensi.kehadiran || '-'} • Flyer:{' '}
-                      {activeRapor.absensi.share_eflayer || '-'}
+                    <p className="text-[10px] text-blue-700 mt-0.5 truncate">
+                      Izin 1 Thn: {activeKetidakhadiran?.totalRecords ?? 0}x (
+                      {activeKetidakhadiran?.totalDays ?? 0} hr)
                     </p>
                   </div>
 
@@ -1224,7 +1390,23 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                     </p>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 col-span-2 sm:col-span-1">
+                  <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200/80">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-teal-700 uppercase">
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Nilai Mapel</span>
+                    </div>
+                    <p className="text-lg font-black text-teal-950 font-mono mt-1">
+                      {activeNilaiMurid && activeNilaiMurid.filledCount > 0
+                        ? activeNilaiMurid.overallRataRata
+                        : '-'}
+                    </p>
+                    <p className="text-[10px] text-teal-700 mt-0.5 truncate">
+                      P1: {activeNilaiMurid?.firstHalfGrades.rataRata || '-'} • P2:{' '}
+                      {activeNilaiMurid?.secondHalfGrades.rataRata || '-'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-100 border border-slate-200">
                     <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600 uppercase">
                       <Scale className="w-3.5 h-3.5" />
                       <span>Rapor Existing</span>
@@ -1237,6 +1419,33 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                     </p>
                   </div>
                 </div>
+
+                {/* Ringkasan Ketidakhadiran 1 Tahun (Ringkas: Sakit, Izin & Total) */}
+                {activeKetidakhadiran && (
+                  <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CalendarX className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span className="text-xs font-extrabold text-rose-950 truncate">
+                        Ketidakhadiran {activeKetidakhadiran.periodLabel}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold shrink-0">
+                      <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 border border-rose-200">
+                        Sakit: {activeKetidakhadiran.byJenis.sakit.count}x (
+                        {activeKetidakhadiran.byJenis.sakit.days} hr)
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-200">
+                        Izin: {activeKetidakhadiran.byJenis.izin.count}x (
+                        {activeKetidakhadiran.byJenis.izin.days} hr)
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-white text-slate-900 border border-rose-200 shadow-2xs">
+                        Total: {activeKetidakhadiran.totalRecords}x (
+                        {activeKetidakhadiran.totalDays} hari)
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {/* Catatan Rapor Diktendik Existing */}
                 {activeRapor.catatanYayasan && activeRapor.catatanYayasan !== '-' && (
@@ -1432,14 +1641,16 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                           Kekuatan Utama
                         </h4>
                       </div>
-                      <ul className="space-y-1.5 text-xs text-emerald-950">
+                      <ol className="space-y-2 text-xs text-emerald-950">
                         {activeAnalysis.kekuatanUtama.map((item, idx) => (
                           <li key={idx} className="flex items-start gap-2">
-                            <span className="text-emerald-600 font-bold mt-0.5">•</span>
-                            <span className="leading-relaxed">{item}</span>
+                            <span className="w-4 shrink-0 text-right text-emerald-700 font-bold tabular-nums leading-relaxed">
+                              {idx + 1}.
+                            </span>
+                            <span className="leading-relaxed flex-1">{cleanListItem(item)}</span>
                           </li>
                         ))}
-                      </ul>
+                      </ol>
                     </div>
 
                     {/* Area Perbaikan Prioritas */}
@@ -1450,14 +1661,16 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                           Area Perbaikan Prioritas
                         </h4>
                       </div>
-                      <ul className="space-y-1.5 text-xs text-amber-950">
+                      <ol className="space-y-2 text-xs text-amber-950">
                         {activeAnalysis.areaPerbaikan.map((item, idx) => (
                           <li key={idx} className="flex items-start gap-2">
-                            <span className="text-amber-600 font-bold mt-0.5">•</span>
-                            <span className="leading-relaxed">{item}</span>
+                            <span className="w-4 shrink-0 text-right text-amber-700 font-bold tabular-nums leading-relaxed">
+                              {idx + 1}.
+                            </span>
+                            <span className="leading-relaxed flex-1">{cleanListItem(item)}</span>
                           </li>
                         ))}
-                      </ul>
+                      </ol>
                     </div>
 
                     {/* Rekomendasi Tindak Lanjut */}
@@ -1468,14 +1681,16 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                           Rekomendasi Tindak Lanjut
                         </h4>
                       </div>
-                      <ul className="space-y-1.5 text-xs text-purple-950">
+                      <ol className="space-y-2 text-xs text-purple-950">
                         {activeAnalysis.rekomendasiTindakLanjut.map((item, idx) => (
                           <li key={idx} className="flex items-start gap-2">
-                            <span className="text-purple-600 font-bold mt-0.5">•</span>
-                            <span className="leading-relaxed">{item}</span>
+                            <span className="w-4 shrink-0 text-right text-purple-700 font-bold tabular-nums leading-relaxed">
+                              {idx + 1}.
+                            </span>
+                            <span className="leading-relaxed flex-1">{cleanListItem(item)}</span>
                           </li>
                         ))}
-                      </ul>
+                      </ol>
                     </div>
                   </div>
                 </div>
@@ -1490,9 +1705,10 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                       Siap Menjalankan Analisis PKG (5 Pakar)
                     </h3>
                     <p className="text-xs text-slate-500 leading-relaxed">
-                      Data Supervisi, Absensi, Kegiatan Yayasan, Penilaian Rekan, dan Rapor
-                      Diktendik milik <strong>{activeTeacher.nama}</strong> sudah otomatis
-                      tertarik. Tambahkan catatan observasi jika diperlukan, lalu klik tombol{' '}
+                      Data Supervisi, Absensi, Rekap Ketidakhadiran 1 Tahun (beserta alasan),
+                      Kegiatan Yayasan, Penilaian Rekan, Nilai Mapel (K7–K9), dan Rapor Diktendik
+                      milik <strong>{activeTeacher.nama}</strong> sudah otomatis tertarik. Tambahkan
+                      catatan observasi jika diperlukan, lalu klik tombol{' '}
                       <strong>Jalankan Analisis 5 Pakar</strong>.
                     </p>
                   </div>

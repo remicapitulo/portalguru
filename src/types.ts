@@ -116,6 +116,7 @@ export interface SchoolConfig {
   apps_script_url: string;
   eflayer_spreadsheet_id?: string;
   eflayer_apps_script_url?: string;
+  eflayer_exemptions_json?: string;
   penilaian_spreadsheet_id?: string;
   penilaian_apps_script_url?: string;
 }
@@ -141,6 +142,26 @@ export interface KetidakhadiranItem {
   status: StatusKetidakhadiran;
   catatan_admin?: string;
   created_at: string;
+}
+
+export interface NilaiRataMuridRecord {
+  id: string;
+  tahun_ajaran: string;
+  nip: string;
+  nama: string;
+  mapel: string;
+  k7_s1: number | null;
+  k7_s2: number | null;
+  k8_s1: number | null;
+  k8_s2: number | null;
+  k9_s1: number | null;
+  k9_s2: number | null;
+  rata_s1: number;
+  rata_s2: number;
+  rata_total: number;
+  catatan?: string;
+  updated_at?: string;
+  updated_by?: string;
 }
 
 export interface AppDatabase {

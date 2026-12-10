@@ -3,6 +3,7 @@ import { Clock, CheckCircle2, AlertCircle, Save, Lock, ShieldCheck } from 'lucid
 import { User, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService, AbsensiRecord } from '../../db/penilaianService';
 import { eflyerService } from '../../db/eflayerService';
+import { DecimalScoreInput } from './DecimalScoreInput';
 
 interface AbsensiTabProps {
   currentUser: User | null;
@@ -318,13 +319,11 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
                   <span className="text-blue-700">{kehadiran}</span>
                 </div>
                 <p className="text-[10px] text-slate-500">Tingkat kehadiran dinas harian di sekolah.</p>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={kehadiran || ''}
-                  onChange={(e) => setKehadiran(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={kehadiran}
+                  onChange={setKehadiran}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-blue-600 outline-none"
                 />
               </div>
@@ -336,13 +335,11 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
                   <span className="text-blue-700">{keterlambatan}</span>
                 </div>
                 <p className="text-[10px] text-slate-500">Ketepatan jam masuk dinas sekolah.</p>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={keterlambatan || ''}
-                  onChange={(e) => setKeterlambatan(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={keterlambatan}
+                  onChange={setKeterlambatan}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-blue-600 outline-none"
                 />
               </div>
@@ -354,13 +351,11 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
                   <span className="text-blue-700">{kepulangan}</span>
                 </div>
                 <p className="text-[10px] text-slate-500">Ketaatan jam kepulangan dinas sekolah.</p>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={kepulangan || ''}
-                  onChange={(e) => setKepulangan(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={kepulangan}
+                  onChange={setKepulangan}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-blue-600 outline-none"
                 />
               </div>
@@ -372,13 +367,11 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
                   <span className="text-blue-700">{doaBersama}</span>
                 </div>
                 <p className="text-[10px] text-slate-500">Keikutsertaan doa pagi & briefing bersama.</p>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={doaBersama || ''}
-                  onChange={(e) => setDoaBersama(Math.min(100, Math.max(0, Number(e.target.value))))}
-                  placeholder="Skor 0 - 100"
+                <DecimalScoreInput
+                  value={doaBersama}
+                  onChange={setDoaBersama}
+                  resetKey={`${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                  placeholder="Skor 0 - 100 (contoh: 94.5)"
                   className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-blue-600 outline-none"
                 />
               </div>
