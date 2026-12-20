@@ -28,7 +28,8 @@ import {
   CalendarOff,
   Save,
   UserPlus,
-  Check
+  Check,
+  Copy
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -55,12 +56,13 @@ import {
   serializeFingerprint,
   areFingerprintsSameImage,
 } from '../utils/imageFingerprint';
-import { isAdminOrKepsek } from '../utils/roles';
+import { isAdminOrKepsek, isWakasekRole, isHeadmasterUser, isStrictAdmin } from '../utils/roles';
 
 interface UpdateEflyerViewProps {
   currentUser: User | null;
   db: AppDatabase;
   config: SchoolConfig;
+  requestedTab?: { tab: 'form' | 'progress' | 'exemptions'; nonce: number } | null;
   onOpenEflyerSettings?: () => void;
 }
 
@@ -146,15 +148,22 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
   currentUser,
   db,
   config,
+  requestedTab,
   onOpenEflyerSettings,
 }) => {
   const isAdmin = isAdminOrKepsek(currentUser, config);
+  const isWakasek = isWakasekRole(currentUser, config);
+  const isStrictAdminUser = isStrictAdmin(currentUser);
+  const canViewAllMatrix = isAdmin || isWakasek;
 
   const EFLAYER_SUBTAB_KEY = 'portal_guru_eflayer_subtab';
   const [activeTab, setActiveTab] = useState<'form' | 'progress' | 'exemptions'>(() => {
+    if (requestedTab?.tab) {
+      return requestedTab.tab === 'exemptions' && !canViewAllMatrix ? 'form' : requestedTab.tab;
+    }
     try {
       const saved = localStorage.getItem(EFLAYER_SUBTAB_KEY);
-      if (saved === 'form' || saved === 'progress' || (saved === 'exemptions' && isAdmin)) {
+      if (saved === 'form' || saved === 'progress' || (saved === 'exemptions' && canViewAllMatrix)) {
         return saved;
       }
     } catch {
@@ -170,6 +179,17 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       // Ignore storage errors
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    setActiveTab(requestedTab.tab === 'exemptions' && !canViewAllMatrix ? 'form' : requestedTab.tab);
+    if (requestedTab.tab === 'form') {
+      const tid = window.setTimeout(() => {
+        document.getElementById('eflayer-form-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+      return () => window.clearTimeout(tid);
+    }
+  }, [requestedTab, canViewAllMatrix]);
   const [reports, setReports] = useState<EflyerReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -192,9 +212,11 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
 
   // Tab 2 Progress Filters
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear());
-  const [adminViewMode, setAdminViewMode] = useState<'matrix' | 'log'>('matrix');
+  const [adminViewMode, setAdminViewMode] = useState<'matrix' | 'log' | 'personal'>('matrix');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMonth, setFilterMonth] = useState<number | 'all'>('all');
+  const [waMonthFilter, setWaMonthFilter] = useState<number | 'annual'>(() => new Date().getMonth());
+  const [copiedWaNotification, setCopiedWaNotification] = useState(false);
 
   // Pilih Tahun laporan berdasarkan data yang masuk saja (jika tidak ada data, tahun dihilangkan)
   const availableYears = useMemo(() => {
@@ -270,6 +292,17 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       .filter((u) => !u.role || (u.role.toLowerCase() !== 'administrator' && u.nip !== 'admin'))
       .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' }));
   }, [db.users]);
+
+  const headmasterUsers = useMemo(() => {
+    return teachers.filter((t) => isHeadmasterUser(t, config));
+  }, [teachers, config]);
+
+  // Pada "Matriks Laporan Eflayer Seluruh Guru", nama Kepala Sekolah disembunyikan dari tampilan Wakasek/non-Admin.
+  // Hanya akun Admin yang dapat melihat Kepala Sekolah pada daftar matriks.
+  const matrixTeachers = useMemo(() => {
+    if (isStrictAdminUser) return teachers;
+    return teachers.filter((t) => !isHeadmasterUser(t, config));
+  }, [teachers, isStrictAdminUser, config]);
 
   const allExemptions = useMemo(() => {
     return eflyerService.getExemptions();
@@ -762,9 +795,9 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     };
   }, [teacherMonthlySummary]);
 
-  // Admin: Matrix of ALL teachers
+  // Matrix of ALL teachers (Kepala Sekolah hanya tampil untuk akun Admin)
   const allTeachersMatrix = useMemo(() => {
-    return teachers.map((teacher, index) => {
+    return matrixTeachers.map((teacher, index) => {
       const summaries = eflyerService.calculateTeacherMonthlySummary(reports, teacher, selectedYear);
       const annual = eflyerService.calculateAnnualAverage(summaries);
       const totalExcluded = summaries.reduce(
@@ -782,7 +815,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
         exemptMonthCount: annual.exemptMonthCount,
       };
     });
-  }, [teachers, reports, selectedYear, fpRevision, exemptionRevision, config.eflayer_exemptions_json]);
+  }, [matrixTeachers, reports, selectedYear, fpRevision, exemptionRevision, config.eflayer_exemptions_json]);
 
   const filteredTeachersMatrix = useMemo(() => {
     if (!searchTerm.trim()) return allTeachersMatrix;
@@ -807,10 +840,13 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     return map;
   }, [teachers, reports, fpRevision]);
 
-  // Log of all reports (for Admin Log view)
+  // Log of all reports (for Admin/Wakasek Log view; non-Admin tidak melihat laporan Kepala Sekolah)
   const filteredReportsLog = useMemo(() => {
     return reports
       .filter((r) => {
+        if (!isStrictAdminUser && headmasterUsers.some((hm) => eflyerService.isReportForUser(r, hm))) {
+          return false;
+        }
         const parsed = eflyerService.parseDate(r.tanggal_update || r.timestamp);
         if (parsed.year !== selectedYear) return false;
         if (filterMonth !== 'all' && parsed.month !== filterMonth) return false;
@@ -830,7 +866,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           isFutureDate: eflyerService.isFutureReport(r),
         };
       });
-  }, [reports, selectedYear, filterMonth, searchTerm, annotatedLookupMap]);
+  }, [reports, selectedYear, filterMonth, searchTerm, annotatedLookupMap, isStrictAdminUser, headmasterUsers]);
 
   // Dynamic annotated reports for Proof List Modal
   const proofModalAnnotatedReports = useMemo(() => {
@@ -1228,6 +1264,152 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     doc.save(`Rekap_Update_Eflayer_SMPIT_Pondok_Duta_${selectedYear}.pdf`);
   };
 
+  // Salin Laporan WhatsApp (bulanan atau tahunan) sesuai daftar matriks yang tampil
+  const handleCopyWaEflyerReport = () => {
+    if (allTeachersMatrix.length === 0) return;
+
+    const schoolName = config.school_name || 'SMPIT Pondok Duta';
+    const lines: string[] = [];
+
+    if (waMonthFilter === 'annual') {
+      const sorted = [...allTeachersMatrix].sort(
+        (a, b) => a.avgPoin - b.avgPoin || a.teacher.nama.localeCompare(b.teacher.nama, 'id')
+      );
+      const belowTarget = sorted.filter((item) => item.avgPoin < 80);
+      const reachedGood = sorted.filter((item) => item.avgPoin >= 80);
+
+      lines.push(`*REKAP PROGRES UPDATE EFLAYER TAHUN ${selectedYear}*`);
+      lines.push(`${schoolName}`);
+      lines.push(``);
+      lines.push(`*Ringkasan:*`);
+      lines.push(`- Total Guru: ${allTeachersMatrix.length} Orang`);
+      lines.push(`- Rata Poin >= 80: ${reachedGood.length} Guru`);
+      lines.push(`- Rata Poin < 80: ${belowTarget.length} Guru`);
+
+      if (belowTarget.length > 0) {
+        lines.push(``);
+        lines.push(`*PERLU PENINGKATAN (RATA POIN < 80):*`);
+        belowTarget.forEach((item, idx) => {
+          const activeSuffix = item.exemptMonthCount > 0 ? ` /${item.activeMonthCount} bln aktif` : '';
+          lines.push(
+            `${idx + 1}. ${item.teacher.nama} — ${item.totalShare} share (Rata ${item.avgPoin} poin${activeSuffix})`
+          );
+        });
+      }
+
+      if (reachedGood.length > 0) {
+        lines.push(``);
+        lines.push(`*RATA POIN BAIK (>= 80 POIN):*`);
+        reachedGood
+          .slice()
+          .sort((a, b) => b.avgPoin - a.avgPoin || a.teacher.nama.localeCompare(b.teacher.nama, 'id'))
+          .forEach((item, idx) => {
+            const activeSuffix = item.exemptMonthCount > 0 ? ` /${item.activeMonthCount} bln aktif` : '';
+            lines.push(
+              `${idx + 1}. ${item.teacher.nama} — ${item.totalShare} share (Rata ${item.avgPoin} poin${activeSuffix})`
+            );
+          });
+      }
+
+      lines.push(``);
+      lines.push(
+        `_Mohon kepada Bapak/Ibu guru untuk terus mengunggah bukti Update Eflayer secara rutin melalui Portal Guru ${schoolName}._`
+      );
+    } else {
+      const monthIdx = waMonthFilter;
+      const monthName = MONTH_NAMES[monthIdx] || 'Bulan Ini';
+
+      const reachedTarget: Array<{ nama: string; share: number; poin: number }> = [];
+      const notYetTarget: Array<{ nama: string; share: number; poin: number }> = [];
+      const exemptedList: Array<{ nama: string; label: string }> = [];
+
+      allTeachersMatrix.forEach((item) => {
+        const m = item.summaries[monthIdx];
+        if (!m) return;
+        if (m.countedInAvg === false) {
+          exemptedList.push({
+            nama: item.teacher.nama,
+            label: m.exemptionCategory === 'cuti' ? 'Sedang Cuti' : 'Guru Baru',
+          });
+        } else if (m.shareCount >= 20) {
+          reachedTarget.push({ nama: item.teacher.nama, share: m.shareCount, poin: m.poin });
+        } else {
+          notYetTarget.push({ nama: item.teacher.nama, share: m.shareCount, poin: m.poin });
+        }
+      });
+
+      notYetTarget.sort((a, b) => a.share - b.share || a.nama.localeCompare(b.nama, 'id'));
+      reachedTarget.sort((a, b) => b.share - a.share || a.nama.localeCompare(b.nama, 'id'));
+
+      lines.push(`*REKAP UPDATE EFLAYER - BULAN ${monthName.toUpperCase()} ${selectedYear}*`);
+      lines.push(`${schoolName}`);
+      lines.push(``);
+      lines.push(`*Ringkasan:*`);
+      lines.push(`- Tuntas Target (>=20 Share / 100 Poin): ${reachedTarget.length} Guru`);
+      lines.push(`- Belum Mencapai Target (<20 Share): ${notYetTarget.length} Guru`);
+      if (exemptedList.length > 0) {
+        lines.push(`- Pengecualian (Guru Baru / Cuti): ${exemptedList.length} Guru`);
+      }
+
+      if (notYetTarget.length > 0) {
+        lines.push(``);
+        lines.push(`*BELUM MENCAPAI TARGET (20 SHARE):*`);
+        notYetTarget.forEach((g, idx) => {
+          lines.push(`${idx + 1}. ${g.nama} — ${g.share}/20 share (${g.poin} poin)`);
+        });
+      }
+
+      if (reachedTarget.length > 0) {
+        lines.push(``);
+        lines.push(`*SUDAH TUNTAS TARGET (100 POIN):*`);
+        reachedTarget.forEach((g, idx) => {
+          lines.push(`${idx + 1}. ${g.nama} — ${g.share} share (100 poin)`);
+        });
+      }
+
+      if (exemptedList.length > 0) {
+        lines.push(``);
+        lines.push(`*PENGECUALIAN BULAN INI:*`);
+        exemptedList.forEach((g, idx) => {
+          lines.push(`${idx + 1}. ${g.nama} (${g.label})`);
+        });
+      }
+
+      lines.push(``);
+      lines.push(
+        notYetTarget.length > 0
+          ? `_Mohon kepada Bapak/Ibu guru yang belum mencapai target 20 share pada bulan ${monthName} ${selectedYear} untuk segera mengunggah bukti Update Eflayer melalui Portal Guru ${schoolName}._`
+          : `_Alhamdulillah, seluruh guru aktif telah mencapai target 20 share Update Eflayer pada bulan ${monthName} ${selectedYear}._`
+      );
+    }
+
+    const text = lines.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+
+    setCopiedWaNotification(true);
+    setTimeout(() => setCopiedWaNotification(false), 3000);
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16">
       {/* Top Banner & Tab Controls */}
@@ -1327,7 +1509,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
             )}
           </button>
 
-          {isAdmin && (
+          {canViewAllMatrix && (
             <button
               onClick={() => {
                 setExYear(selectedYear);
@@ -1419,7 +1601,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       {/* TAB 1: FORM ISIAN LAPORAN EFLAYER */}
       {/* ============================================================== */}
       {activeTab === 'form' && (
-        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-5 sm:p-7 space-y-6">
+        <div id="eflayer-form-section" className="scroll-mt-20 bg-white rounded-3xl border border-slate-200/80 shadow-xs p-5 sm:p-7 space-y-6">
           <div className="border-b border-slate-100 pb-4">
             <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
               <Upload className="w-5 h-5 text-fuchsia-600" />
@@ -1855,15 +2037,15 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                 </select>
               </div>
 
-              {isAdmin && (
+              {canViewAllMatrix && (
                 <div>
                   <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">
                     Tampilan Data
                   </label>
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
                     <button
                       onClick={() => setAdminViewMode('matrix')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                         adminViewMode === 'matrix' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1871,26 +2053,65 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                     </button>
                     <button
                       onClick={() => setAdminViewMode('log')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                         adminViewMode === 'log' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
                       Log Riwayat Laporan
                     </button>
+                    {isWakasek && (
+                      <button
+                        onClick={() => setAdminViewMode('personal')}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          adminViewMode === 'personal' ? 'bg-white text-blue-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Progres Saya
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Export PDF Button (Requirement c) */}
-            {isAdmin && (
-              <button
-                onClick={exportPDF}
-                className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-xs hover:shadow-md transition flex items-center justify-center gap-2 cursor-pointer shrink-0"
-              >
-                <Download className="w-4 h-4 text-sky-200" />
-                <span>Unduh Laporan PDF (Semua Guru)</span>
-              </button>
+            {/* Export PDF & Salin Laporan WhatsApp */}
+            {canViewAllMatrix && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 bg-emerald-50/80 border border-emerald-200/80 rounded-xl p-1">
+                  <select
+                    value={waMonthFilter}
+                    onChange={(e) =>
+                      setWaMonthFilter(e.target.value === 'annual' ? 'annual' : parseInt(e.target.value, 10))
+                    }
+                    className="px-2 py-1.5 rounded-lg bg-white border border-emerald-200 text-[11px] font-bold text-emerald-900 outline-none cursor-pointer"
+                    title="Pilih periode laporan WhatsApp"
+                  >
+                    {MONTH_NAMES.map((m, idx) => (
+                      <option key={m} value={idx}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value="annual">Rekap Tahunan</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleCopyWaEflyerReport}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    title="Salin rekap laporan Update Eflayer untuk dikirim ke grup WhatsApp"
+                  >
+                    {copiedWaNotification ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedWaNotification ? 'Tersalin ke Clipboard!' : 'Salin Laporan WhatsApp'}</span>
+                  </button>
+                </div>
+
+                <button
+                  onClick={exportPDF}
+                  className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold shadow-xs hover:shadow-md transition flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                >
+                  <Download className="w-4 h-4 text-sky-200" />
+                  <span>Unduh Laporan PDF (Semua Guru)</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1913,7 +2134,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           {/* ========================================================= */}
           {/* GURU VIEW: PERSONAL MONTHLY SUMMARY (12 BULAN) */}
           {/* ========================================================= */}
-          {!isAdmin && (
+          {(!canViewAllMatrix || (isWakasek && adminViewMode === 'personal')) && (
             <div className="space-y-6">
               {/* Alert if there are unreleased future-dated, rejected duplicate (>= 2027), or accepted pre-2027 duplicate reports */}
               {(teacherAnnualStats.futureCount > 0 ||
@@ -2268,7 +2489,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           {/* ========================================================= */}
           {/* ADMIN VIEW MODE: MATRIX TABEL SEMUA GURU (Requirement c) */}
           {/* ========================================================= */}
-          {isAdmin && adminViewMode === 'matrix' && (
+          {canViewAllMatrix && adminViewMode === 'matrix' && (
             <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
               <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -2459,7 +2680,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           {/* ========================================================= */}
           {/* ADMIN VIEW MODE: LOG RIWAYAT LAPORAN */}
           {/* ========================================================= */}
-          {isAdmin && adminViewMode === 'log' && (
+          {canViewAllMatrix && adminViewMode === 'log' && (
             <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
               <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -2602,7 +2823,9 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                         </td>
 
                         <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                          {isConfirmingDel ? (
+                          {!canModifyReport(r) ? (
+                            <span className="text-slate-300">-</span>
+                          ) : isConfirmingDel ? (
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
@@ -2659,7 +2882,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       {/* ============================================================== */}
       {/* TAB 3: MENU PENGECUALIAN (GURU BARU & GURU SEDANG CUTI) */}
       {/* ============================================================== */}
-      {isAdmin && activeTab === 'exemptions' && (
+      {canViewAllMatrix && activeTab === 'exemptions' && (
         <div className="space-y-6">
           <div className="bg-sky-50 border border-sky-200 rounded-2xl p-4 flex items-start gap-3">
             <CalendarOff className="w-5 h-5 text-sky-700 shrink-0 mt-0.5" />
@@ -2776,7 +2999,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:border-blue-600 outline-none appearance-none"
                       >
                         <option value="">-- Pilih Guru --</option>
-                        {teachers.map((t) => (
+                        {matrixTeachers.map((t) => (
                           <option key={t.id || t.nip} value={t.nip}>
                             {t.nama} ({t.mapel || 'Guru'})
                           </option>

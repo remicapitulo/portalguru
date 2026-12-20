@@ -1,4 +1,4 @@
-import { AppDatabase, User, AcademicEvent, UploadRecord, UsulanItem, JurnalItem, SchoolConfig, KetidakhadiranItem } from '../types';
+import { AppDatabase, User, AcademicEvent, UploadRecord, UsulanItem, JurnalItem, SchoolConfig, KetidakhadiranItem, PiketItem } from '../types';
 
 export const initialConfig: SchoolConfig = {
   school_name: 'SMPIT Pondok Duta',
@@ -23,7 +23,11 @@ export const initialConfig: SchoolConfig = {
   eflayer_spreadsheet_id: '1MhXpEaCXJJSkwoRTtMi1yofgBRvyOgqX7nSdREJn-bU',
   eflayer_apps_script_url: 'https://script.google.com/macros/s/AKfycbzwl296baWL4h3gCVlkWYzcEocV-wO3i-V0SZykFD5N29xBsyq2XZIjvGjv_NPzbQsW/exec',
   penilaian_spreadsheet_id: '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU',
-  penilaian_apps_script_url: 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec'
+  penilaian_apps_script_url: 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec',
+  piket_latitude: '',
+  piket_longitude: '',
+  piket_radius_meter: 50,
+  piket_location_name: 'Gerbang Utama SMPIT Pondok Duta'
 };
 
 // Data pengguna riil sekolah sesuai sheet "user" & "usulan_guru"
@@ -856,6 +860,9 @@ export const initialJurnalList: JurnalItem[] = [
 // Data Ketidakhadiran Guru & Tendik (Kosong secara default, bersumber langsung dari Google Spreadsheet)
 export const initialKetidakhadiranList: KetidakhadiranItem[] = [];
 
+// Data Piket Penyambutan Guru (Kosong secara default, bersumber langsung dari sheet "Piket")
+export const initialPiketList: PiketItem[] = [];
+
 export const initialDatabase: AppDatabase = {
   config: initialConfig,
   users: initialUsers,
@@ -864,6 +871,7 @@ export const initialDatabase: AppDatabase = {
   usulanList: initialUsulanList,
   jurnalList: initialJurnalList,
   ketidakhadiranList: initialKetidakhadiranList,
+  piketList: initialPiketList,
   lastUpdated: new Date().toISOString(),
   lastSyncTime: 'Baru saja',
   syncStatus: 'connected'

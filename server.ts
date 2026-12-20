@@ -159,6 +159,71 @@ async function startServer() {
     res.json({ ok: true, timestamp: new Date().toISOString() });
   });
 
+  // Trusted Internet/Provider Time endpoint (Asia/Jakarta / WIB) for Piket attendance
+  const INDONESIAN_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  app.get('/api/server-time', async (_req: Request, res: Response) => {
+    let epochMs = Date.now();
+    let source = 'Server Portal (WIB)';
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3000);
+      try {
+        const upstream = await fetch('https://www.google.com/generate_204', {
+          method: 'HEAD',
+          signal: controller.signal,
+        });
+        const dateHeader = upstream.headers.get('date');
+        if (dateHeader) {
+          const parsedMs = Date.parse(dateHeader);
+          if (Number.isFinite(parsedMs) && parsedMs > 1_700_000_000_000) {
+            epochMs = parsedMs;
+            source = 'Internet Time (Google UTC/WIB)';
+          }
+        }
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    } catch {
+      // Fallback safely to NTP-synced server clock
+    }
+
+    const nowDate = new Date(epochMs);
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(nowDate);
+    const getPart = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+    const hh = getPart('hour') === '24' ? '00' : getPart('hour');
+    const dateYmd = `${getPart('year')}-${getPart('month')}-${getPart('day')}`;
+    const timeHms = `${hh}:${getPart('minute')}:${getPart('second')}`;
+
+    const dayShort = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      weekday: 'short',
+    }).format(nowDate);
+    const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const dayName = INDONESIAN_DAYS[dayMap[dayShort] ?? nowDate.getDay()];
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      success: true,
+      epochMs,
+      iso: nowDate.toISOString(),
+      dateYmd,
+      timeHms,
+      dayName,
+      timeZone: 'Asia/Jakarta',
+      source,
+    });
+  });
+
   // ===== SHARED SERVER CACHE & IN-FLIGHT COALESCING FOR GOOGLE APPS SCRIPT / SHEETS =====
   const SHEETS_CACHE_TTL_MS = 45_000;
   const SHEETS_CACHE_MAX_ENTRIES = 40;
@@ -406,7 +471,34 @@ async function startServer() {
 
       const teacherName = body.teacher.nama.trim().slice(0, 120);
       const teacherNip = body.teacher.nip.trim().slice(0, 60);
+      const teacherRole = (body.teacher.role || '').trim().slice(0, 60);
       const teacherMapel = (body.teacher.mapel || 'Guru Mata Pelajaran').trim().slice(0, 120);
+      const roleLower = teacherRole.toLowerCase();
+      const mapelLower = teacherMapel.toLowerCase();
+      const isNonTeacher =
+        roleLower === 'tendik' ||
+        roleLower === 'ob' ||
+        roleLower.includes('tendik') ||
+        roleLower.includes('tenaga kependidikan') ||
+        roleLower.includes('tata usaha') ||
+        roleLower.includes('bendahara') ||
+        roleLower.includes('office boy') ||
+        roleLower.includes('kebersihan') ||
+        roleLower.includes('security') ||
+        roleLower.includes('satpam') ||
+        roleLower.includes('staf') ||
+        roleLower.includes('staff') ||
+        roleLower.includes('operator') ||
+        roleLower.includes('pustakawan') ||
+        (!(roleLower === 'admin' || roleLower === 'administrator' || roleLower === 'kepsek' || roleLower === 'kepala sekolah' || roleLower === 'headmaster') &&
+          (mapelLower.includes('tendik') ||
+            mapelLower.includes('tata usaha') ||
+            mapelLower.includes('bendahara') ||
+            /\bob\b/i.test(mapelLower) ||
+            mapelLower.includes('kebersihan') ||
+            mapelLower.includes('office boy') ||
+            mapelLower.includes('security') ||
+            mapelLower.includes('satpam')));
       const academicYear = (body.academicYear || '2026/2027').trim().slice(0, 30);
       const semester = (body.semester || 'Semester 1').trim().slice(0, 30);
       const extraNotes = (body.extraNotes || '').trim().slice(0, 2000);
@@ -451,7 +543,31 @@ async function startServer() {
           ].join('\n')
         : `   - Catatan Ketidakhadiran Tercatat: ${m.ketidakhadiranCount ?? 0} kali`;
 
-      const systemInstruction = `Anda adalah mesin evaluasi kinerja guru terpadu untuk SMPIT Pondok Duta (jenjang SMP Islam Terpadu). Tugas Anda adalah menganalisis data kinerja satu orang guru secara objektif, konstruktif, dan berbasis bukti menggunakan panel 5 pakar dengan bobot tetap berikut:
+      const systemInstruction = isNonTeacher
+        ? `Anda adalah mesin evaluasi kinerja pegawai non-guru / Tenaga Kependidikan (Tendik, Tata Usaha, Bendahara, OB/Kebersihan) untuk SMPIT Pondok Duta. Tugas Anda adalah menganalisis data kinerja satu orang staf/pegawai non-guru secara objektif, konstruktif, dan berbasis bukti menggunakan panel 5 pakar dengan bobot tetap berikut (tanpa menuntut perangkat pembelajaran guru ataupun mengajar di kelas):
+
+1. PAKAR OPERASIONAL & PELAKSANAAN TUGAS (Bobot 35% - Slot Pakar Pedagogik & Desain Tugas):
+   - Nilai kualitas aspek Supervisi Non-Guru yaitu "Melaksanakan Tugas dengan Baik" (1a) dan "Menyelesaikan Tugas Sesuai Target" (1b) sesuai tupoksi jabatan (${teacherMapel}). Jangan menghukum tidak adanya perangkat ajar atau nilai siswa karena staf non-guru tidak mengajar di kelas.
+2. HRD PENDIDIKAN & MANAJEMEN KINERJA (Bobot 25%):
+   - Nilai kedisiplinan/presensi, ketepatan waktu, penyelesaian target administrasi/operasional, kolaborasi tim, keterbukaan terhadap umpan balik, komitmen terhadap kegiatan yayasan, SERTA rekap **Jumlah Ketidakhadiran 1 Tahun beserta keterangan dan alasan tidak hadir**.
+   - Dalam menimbang ketidakhadiran 1 tahun, bedakan secara adil berdasarkan keterangan/alasannya:
+     * **Dinas Luar** (penugasan/pelatihan resmi sekolah) TIDAK dinilai sebagai ketidakhadiran negatif.
+     * **Sakit dengan surat keterangan resmi** atau keadaan darurat yang jelas dinilai proporsional dan empatik.
+     * **Izin berulang untuk keperluan pribadi/lupa presensi** atau ketidakhadiran **tanpa surat bukti** memengaruhi skor kedisiplinan dan perlu diberi rekomendasi pembinaan yang konstruktif.
+3. PSIKOLOG ORGANISASI & RELASI KERJA (Bobot 20%):
+   - Nilai pengelolaan emosi, sikap pelayanan kepada siswa/orang tua/rekan kerja, empati, serta pola komunikasi berdasarkan observasi dan penilaian sejawat.
+4. PAKAR KARAKTER & NILAI ISLAMI / TARBIYAH (Bobot 10%):
+   - Nilai penanaman adab dan akhlak islami dalam keseharian kerja, keteladanan sikap, amanah, serta integrasi nilai keislaman di lingkungan sekolah.
+5. PRAKTISI EFISIENSI & LITERASI DIGITAL KERJA (Bobot 10%):
+   - Nilai pemanfaatan portal/sistem digital sekolah (termasuk konsistensi share e-flyer sekolah bila relevan), kerapian pencatatan kerja, dan inisiatif perbaikan layanan operasional.
+
+Aturan Penilaian & Anti-Halusinasi:
+- Gunakan HANYA fakta yang ada pada data input pegawai. Jika suatu aspek tidak memiliki data pendukung yang cukup, beri catatan "Data terbatas" dan jangan mengarang peristiwa atau nilai fiktif.
+- Hitung skor tiap pakar (skala 0–100), lalu hitung Skor Akhir Tertimbang dengan rumus:
+  Skor Akhir = (Skor_Pakar1 * 0.35) + (Skor_HRD * 0.25) + (Skor_Psikolog * 0.20) + (Skor_Tarbiyah * 0.10) + (Skor_Pakar5 * 0.10).
+- Gunakan predikat: "A" (>=91), "B+" (86-90.9), "B" (81-85.9), atau "C" (<81).
+- Gunakan bahasa Indonesia yang profesional, empatik, tegas pada fakta, dan siap dipakai untuk pembinaan kepala sekolah.`
+        : `Anda adalah mesin evaluasi kinerja guru terpadu untuk SMPIT Pondok Duta (jenjang SMP Islam Terpadu). Tugas Anda adalah menganalisis data kinerja satu orang guru secara objektif, konstruktif, dan berbasis bukti menggunakan panel 5 pakar dengan bobot tetap berikut:
 
 1. PAKAR PEDAGOGIK & DESAIN PEMBELAJARAN (Bobot 35%):
    - Nilai kualitas modul ajar/RPP, kesesuaian ATP/kurikulum, pembelajaran berdiferensiasi, asesmen formatif/sumatif, keaktifan/interaksi KBM berdasarkan data Supervisi dan catatan kelas, SERTA dampaknya terhadap capaian Nilai Rata-rata Murid (Kelas 7–9 Semester 1 & 2 pada periode acuan PKG). Jika tidak mengajar di jenjang tertentu (tanda "-"), jangan menghukum nilai guru karena pembagian jam mengajar berbeda.
@@ -475,22 +591,31 @@ Aturan Penilaian & Anti-Halusinasi:
 - Gunakan predikat: "A" (>=91), "B+" (86-90.9), "B" (81-85.9), atau "C" (<81).
 - Gunakan bahasa Indonesia yang profesional, empatik, tegas pada fakta, dan siap dipakai untuk pembinaan kepala sekolah.`;
 
-      const prompt = `Analisis data kinerja satu orang guru SMPIT Pondok Duta berikut berdasarkan fakta input portal secara objektif:
-
-IDENTITAS GURU:
-- nama_guru: ${teacherName}
-- NIP: ${teacherNip}
-- Tugas/Mapel: ${teacherMapel}
-- periode: TA ${academicYear} (${semester})
-
-DATA INPUT FAKTUAL GURU DARI PORTAL:
-1. Supervisi Pembelajaran, Perangkat & Capaian Akademik Murid:
+      const supervisiSectionText = isNonTeacher
+        ? `1. Supervisi Kinerja & Penyelesaian Tugas (Akun Non-Guru / Tendik / Staf):
+   - Melaksanakan Tugas dengan Baik (1a): ${m.supervisi?.kbm ?? 0}
+   - Menyelesaikan Tugas Sesuai Target (1b): ${m.supervisi?.administrasi ?? 0}
+   - Rata-rata Supervisi Tugas: ${m.supervisi?.rataRata ?? 0}
+   - Catatan Supervisi: ${m.supervisi?.catatan || 'Tidak ada catatan'}
+   - Catatan Sistem: Akun non-guru tidak menggunakan Perangkat Pembelajaran maupun Nilai Mapel.`
+        : `1. Supervisi Pembelajaran, Perangkat & Capaian Akademik Murid:
    - Nilai Supervisi KBM Kelas (1a): ${m.supervisi?.kbm ?? 0}
    - Nilai Kelengkapan Administrasi Supervisi (1b): ${m.supervisi?.administrasi ?? 0}
    - Rata-rata Supervisi: ${m.supervisi?.rataRata ?? 0}
    - Catatan Supervisi: ${m.supervisi?.catatan || 'Tidak ada catatan'}
    - Progres Unggah Perangkat di Portal: ${m.perangkat?.percentage ?? 0}% (${m.perangkat?.filledSlots ?? 0}/${m.perangkat?.totalSlots ?? 36} slot; Rincian: ${perangkatDetail})
-${nilaiMuridText}
+${nilaiMuridText}`;
+
+      const prompt = `Analisis data kinerja satu orang ${isNonTeacher ? 'pegawai non-guru (Tendik/Staf)' : 'guru'} SMPIT Pondok Duta berikut berdasarkan fakta input portal secara objektif:
+
+IDENTITAS ${isNonTeacher ? 'PEGAWAI' : 'GURU'}:
+- nama_guru: ${teacherName}
+- NIP: ${teacherNip}
+- Tugas/Mapel: ${teacherMapel}${teacherRole ? ` (${teacherRole})` : ''}
+- periode: TA ${academicYear} (${semester})
+
+DATA INPUT FAKTUAL DARI PORTAL:
+${supervisiSectionText}
 
 2. Kedisiplinan, Presensi, Ketidakhadiran 1 Tahun & Media Digital:
    - Kehadiran Jam Dinas (2a): ${m.absensi?.kehadiran ?? 0}

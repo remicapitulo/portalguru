@@ -15,6 +15,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { User, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService, INDIKATOR_PENILAIAN } from '../../db/penilaianService';
+import { isTendikOrOBRole } from '../../utils/roles';
 
 interface CetakRaporTabProps {
   currentUser: User | null;
@@ -54,6 +55,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
   const selectedTeacher: User | null = isTeacherOnly
     ? currentUser
     : (evaluatedTeachers.find((t) => t.nip === selectedNip) || initialSelectedTeacher || evaluatedTeachers[0] || null);
+  const isSelectedNonGuru = isTendikOrOBRole(selectedTeacher);
 
   const raporData = selectedTeacher
     ? penilaianService.calculateSingleRaporDiktendik(selectedTeacher, academicYear, semester)
@@ -186,9 +188,10 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
       doc.text(`:  ${academicYear}`, colRightVal, idBoxY + 5);
 
       // Baris Identitas 2
+      const pdfIsNonGuru = isTendikOrOBRole(selectedTeacher);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(100, 116, 139);
-      doc.text('NIP / ID Guru', colLeftLabel, idBoxY + 10);
+      doc.text(pdfIsNonGuru ? 'NIP / ID Pegawai' : 'NIP / ID Guru', colLeftLabel, idBoxY + 10);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(30, 41, 59);
       doc.text(`:  ${selectedTeacher.nip}`, colLeftVal, idBoxY + 10);
@@ -203,10 +206,14 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
       // Baris Identitas 3
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(100, 116, 139);
-      doc.text('Tugas / Mapel', colLeftLabel, idBoxY + 15);
+      doc.text(pdfIsNonGuru ? 'Tugas / Jabatan' : 'Tugas / Mapel', colLeftLabel, idBoxY + 15);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(30, 41, 59);
-      doc.text(`:  ${selectedTeacher.mapel || 'Guru Mata Pelajaran'}`, colLeftVal, idBoxY + 15);
+      doc.text(
+        `:  ${selectedTeacher.mapel || (pdfIsNonGuru ? (selectedTeacher.role || 'Tenaga Kependidikan') : 'Guru Mata Pelajaran')}`,
+        colLeftVal,
+        idBoxY + 15
+      );
 
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(100, 116, 139);
@@ -226,21 +233,32 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
         // 1. Supervisi
         [
           { content: 'I', styles: { fontStyle: 'bold', halign: 'center', fillColor: [245, 243, 255], textColor: [88, 28, 135] } },
-          { content: 'SUPERVISI PEMBELAJARAN & ADMINISTRASI', styles: { fontStyle: 'bold', fillColor: [245, 243, 255], textColor: [88, 28, 135] } },
+          {
+            content: pdfIsNonGuru ? 'SUPERVISI KINERJA & PENYELESAIAN TUGAS' : 'SUPERVISI PEMBELAJARAN & ADMINISTRASI',
+            styles: { fontStyle: 'bold', fillColor: [245, 243, 255], textColor: [88, 28, 135] },
+          },
           { content: '-', styles: { halign: 'center', fillColor: [245, 243, 255], textColor: [148, 163, 184] } },
           { content: `${raporData.supervisi.rataRata || '-'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [245, 243, 255], textColor: [88, 28, 135] } },
           { content: `${raporData.supervisi.rataRata >= 85 ? 'Amat Baik' : 'Cukup'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [245, 243, 255], textColor: [88, 28, 135] } },
         ],
         [
           { content: '1a', styles: { halign: 'center', textColor: [148, 163, 184] } },
-          { content: '    • KBM (Kegiatan Belajar Mengajar di Kelas)', styles: { textColor: [30, 41, 59] } },
+          {
+            content: pdfIsNonGuru ? '    • Melaksanakan Tugas dengan Baik' : '    • KBM (Kegiatan Belajar Mengajar di Kelas)',
+            styles: { textColor: [30, 41, 59] },
+          },
           { content: `${raporData.supervisi.kbm || '-'}`, styles: { halign: 'center', fontStyle: 'bold', textColor: [15, 23, 42] } },
           { content: '-', styles: { halign: 'center', textColor: [148, 163, 184] } },
           { content: '-', styles: { halign: 'center', textColor: [148, 163, 184] } },
         ],
         [
           { content: '1b', styles: { halign: 'center', textColor: [148, 163, 184] } },
-          { content: '    • Kelengkapan Administrasi (Modul Ajar, Prota, Promes, Jurnal)', styles: { textColor: [30, 41, 59] } },
+          {
+            content: pdfIsNonGuru
+              ? '    • Menyelesaikan Tugas Sesuai Target'
+              : '    • Kelengkapan Administrasi (Modul Ajar, Prota, Promes, Jurnal)',
+            styles: { textColor: [30, 41, 59] },
+          },
           { content: `${raporData.supervisi.administrasi || '-'}`, styles: { halign: 'center', fontStyle: 'bold', textColor: [15, 23, 42] } },
           { content: '-', styles: { halign: 'center', textColor: [148, 163, 184] } },
           { content: '-', styles: { halign: 'center', textColor: [148, 163, 184] } },
@@ -664,7 +682,9 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                 <span className="font-semibold text-slate-800">: {academicYear}</span>
               </div>
               <div className="flex">
-                <span className="w-32 font-bold text-slate-500">NIP / ID Guru</span>
+                <span className="w-32 font-bold text-slate-500">
+                  {isSelectedNonGuru ? 'NIP / ID Pegawai' : 'NIP / ID Guru'}
+                </span>
                 <span className="font-mono text-slate-800">: {selectedTeacher.nip}</span>
               </div>
               <div className="flex">
@@ -672,8 +692,12 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                 <span className="font-semibold text-slate-800">: {semester}</span>
               </div>
               <div className="flex">
-                <span className="w-32 font-bold text-slate-500">Tugas / Mapel</span>
-                <span className="font-semibold text-slate-800">: {selectedTeacher.mapel || 'Guru Mata Pelajaran'}</span>
+                <span className="w-32 font-bold text-slate-500">
+                  {isSelectedNonGuru ? 'Tugas / Jabatan' : 'Tugas / Mapel'}
+                </span>
+                <span className="font-semibold text-slate-800">
+                  : {selectedTeacher.mapel || (isSelectedNonGuru ? (selectedTeacher.role || 'Tenaga Kependidikan') : 'Guru Mata Pelajaran')}
+                </span>
               </div>
               <div className="flex">
                 <span className="w-32 font-bold text-slate-500">Tanggal Cetak</span>
@@ -698,7 +722,9 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                 {/* 1. Supervisi */}
                 <tr className="bg-purple-50/60 font-bold">
                   <td className="py-2 px-3 text-center border border-slate-200">I</td>
-                  <td className="py-2 px-3 border border-slate-200">SUPERVISI PEMBELAJARAN & ADMINISTRASI</td>
+                  <td className="py-2 px-3 border border-slate-200">
+                    {isSelectedNonGuru ? 'SUPERVISI KINERJA & PENYELESAIAN TUGAS' : 'SUPERVISI PEMBELAJARAN & ADMINISTRASI'}
+                  </td>
                   <td className="py-2 px-3 text-center border border-slate-200">-</td>
                   <td className="py-2 px-3 text-center border border-slate-200 text-purple-900 font-black">
                     {raporData.supervisi.rataRata || '-'}
@@ -709,14 +735,20 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                 </tr>
                 <tr>
                   <td className="py-1.5 px-3 text-center text-slate-400 border border-slate-200">1a</td>
-                  <td className="py-1.5 px-3 pl-6 border border-slate-200">KBM (Kegiatan Belajar Mengajar di Kelas)</td>
+                  <td className="py-1.5 px-3 pl-6 border border-slate-200">
+                    {isSelectedNonGuru ? 'Melaksanakan Tugas dengan Baik' : 'KBM (Kegiatan Belajar Mengajar di Kelas)'}
+                  </td>
                   <td className="py-1.5 px-3 text-center font-mono border border-slate-200">{raporData.supervisi.kbm || '-'}</td>
                   <td className="py-1.5 px-3 text-center border border-slate-200 text-slate-400">-</td>
                   <td className="py-1.5 px-3 text-center border border-slate-200 text-slate-400">-</td>
                 </tr>
                 <tr>
                   <td className="py-1.5 px-3 text-center text-slate-400 border border-slate-200">1b</td>
-                  <td className="py-1.5 px-3 pl-6 border border-slate-200">Kelengkapan Administrasi (Modul Ajar, Prota, Promes, Jurnal)</td>
+                  <td className="py-1.5 px-3 pl-6 border border-slate-200">
+                    {isSelectedNonGuru
+                      ? 'Menyelesaikan Tugas Sesuai Target'
+                      : 'Kelengkapan Administrasi (Modul Ajar, Prota, Promes, Jurnal)'}
+                  </td>
                   <td className="py-1.5 px-3 text-center font-mono border border-slate-200">{raporData.supervisi.administrasi || '-'}</td>
                   <td className="py-1.5 px-3 text-center border border-slate-200 text-slate-400">-</td>
                   <td className="py-1.5 px-3 text-center border border-slate-200 text-slate-400">-</td>

@@ -16,7 +16,8 @@ import {
   Award,
   Share2,
   CalendarX,
-  Sparkles
+  Sparkles,
+  MapPin
 } from 'lucide-react';
 import {
   isAdminOrKepsek,
@@ -33,6 +34,7 @@ export type NavItem =
   | 'nilai-murid'
   | 'eflayer'
   | 'ketidakhadiran'
+  | 'piket'
   | 'penilaian'
   | 'rekomendasi'
   | 'data-guru'
@@ -103,6 +105,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: <CalendarX className="w-5 h-5 text-rose-400 shrink-0" />,
     },
     {
+      id: 'piket',
+      label: 'Piket Penyambutan',
+      shortLabel: 'Piket',
+      icon: <MapPin className="w-5 h-5 text-emerald-400 shrink-0" />,
+    },
+    {
       id: 'eflayer',
       label: 'Update Eflayer',
       shortLabel: 'Eflayer',
@@ -170,7 +178,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return isAdmin;
     }
 
-    // 2. Role Tendik dan OB: Dibatasi hanya pada 6 menu yang ditentukan
+    // 2. Role Tendik dan OB: Dibatasi hanya pada 7 menu yang ditentukan
     if (isTendikOrOB) {
       return (
         item.id === 'beranda' ||
@@ -178,6 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         item.id === 'usulan' ||
         item.id === 'eflayer' ||
         item.id === 'ketidakhadiran' ||
+        item.id === 'piket' ||
         item.id === 'penilaian'
       );
     }

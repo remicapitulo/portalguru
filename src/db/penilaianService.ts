@@ -3,6 +3,7 @@ import { initialUsers, initialConfig } from './initialData';
 import { dbService } from './storage';
 import { eflyerService } from './eflayerService';
 import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
+import { isTendikOrOBRole } from '../utils/roles';
 
 export type { NilaiRataMuridRecord };
 
@@ -2463,12 +2464,13 @@ class PenilaianService {
     semester: SemesterType,
     index = 1
   ): RaporDiktendikItem {
+    const isNonTeacher = isTendikOrOBRole(teacher);
     const rawSupervisi = this.getSupervisi(teacher.nip, tahun_ajaran, semester);
-    const teacherProgress = dbService.calculateTeacherProgress(teacher.nip);
+    const teacherProgress = isNonTeacher ? null : dbService.calculateTeacherProgress(teacher.nip);
     const autoAdminScore = teacherProgress ? teacherProgress.percentage : 0;
-    const effectiveAdminScore = (rawSupervisi && rawSupervisi.administrasi > 0)
-      ? rawSupervisi.administrasi
-      : autoAdminScore;
+    const effectiveAdminScore = isNonTeacher
+      ? (rawSupervisi?.administrasi || 0)
+      : (rawSupervisi && rawSupervisi.administrasi > 0 ? rawSupervisi.administrasi : autoAdminScore);
 
     const supervisi = {
       target_nip: teacher.nip,

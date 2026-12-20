@@ -4,6 +4,7 @@ import { User as UserType, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService } from '../../db/penilaianService';
 import { dbService } from '../../db/storage';
 import { DecimalScoreInput } from './DecimalScoreInput';
+import { isTendikOrOBRole } from '../../utils/roles';
 
 interface SupervisiTabProps {
   currentUser: UserType | null;
@@ -59,17 +60,21 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
   });
 
   const selectedTeacher = evaluatedTeachers.find((t) => t.nip === selectedNip) || null;
+  const isTargetNonGuru = isTendikOrOBRole(selectedTeacher);
+  const isSelfNonGuru = isTendikOrOBRole(currentUser);
 
   const currentRecord = selectedNip
     ? penilaianService.getSupervisi(selectedNip, academicYear, semester)
     : undefined;
 
-  // Persentase kelengkapan upload perangkat guru otomatis (100% -> 100, 80% -> 80)
-  const teacherProgress = selectedNip ? dbService.calculateTeacherProgress(selectedNip) : null;
+  // Untuk Guru: persentase kelengkapan upload perangkat otomatis. Untuk Non-Guru (Tendik/OB): diinput manual.
+  const teacherProgress = (!isTargetNonGuru && selectedNip) ? dbService.calculateTeacherProgress(selectedNip) : null;
   const autoAdministrasiScore = teacherProgress ? teacherProgress.percentage : 0;
 
   const [kbm, setKbm] = useState<number>(currentRecord?.kbm || 0);
-  const [administrasi, setAdministrasi] = useState<number>(autoAdministrasiScore);
+  const [administrasi, setAdministrasi] = useState<number>(
+    isTargetNonGuru ? (currentRecord?.administrasi || 0) : autoAdministrasiScore
+  );
   const [catatan, setCatatan] = useState<string>(currentRecord?.catatan || '');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -82,21 +87,26 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
       setSelectedNip(validNip);
       return;
     }
+    const targetObj = evaluatedTeachers.find((t) => t.nip === validNip) || null;
+    const targetIsNonGuru = isTendikOrOBRole(targetObj);
     const rec = validNip ? penilaianService.getSupervisi(validNip, academicYear, semester) : undefined;
+    const prog = (!targetIsNonGuru && validNip) ? dbService.calculateTeacherProgress(validNip) : null;
+    const autoScore = prog ? prog.percentage : 0;
     setKbm(rec?.kbm || 0);
-    setAdministrasi(autoAdministrasiScore);
+    setAdministrasi(targetIsNonGuru ? (rec?.administrasi || 0) : autoScore);
     setCatatan(rec?.catatan || '');
   }, [selectedNip, academicYear, semester, refreshTrigger, canEdit, currentUser?.nip, autoAdministrasiScore]);
 
   const handleSelectTeacher = (nip: string) => {
     setSelectedNip(nip);
     setFeedback(null);
+    const targetObj = evaluatedTeachers.find((t) => t.nip === nip) || null;
+    const targetIsNonGuru = isTendikOrOBRole(targetObj);
     const rec = penilaianService.getSupervisi(nip, academicYear, semester);
-    const prog = dbService.calculateTeacherProgress(nip);
+    const prog = !targetIsNonGuru ? dbService.calculateTeacherProgress(nip) : null;
     const autoScore = prog ? prog.percentage : 0;
     setKbm(rec?.kbm || 0);
-    // Terkunci otomatis dari persentase upload perangkat guru
-    setAdministrasi(autoScore);
+    setAdministrasi(targetIsNonGuru ? (rec?.administrasi || 0) : autoScore);
     setCatatan(rec?.catatan || '');
   };
 
@@ -113,6 +123,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
 
     setSaving(true);
     setFeedback(null);
+    const finalAdminScore = isTargetNonGuru ? (Number(administrasi) || 0) : autoAdministrasiScore;
     try {
       await penilaianService.saveSupervisi(
         {
@@ -121,7 +132,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
           tahun_ajaran: academicYear,
           semester,
           kbm: Number(kbm) || 0,
-          administrasi: autoAdministrasiScore,
+          administrasi: finalAdminScore,
           catatan: catatan.trim(),
           updated_by: currentUser?.nama || 'Admin',
         },
@@ -142,19 +153,23 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
 
   const allSupervisi = penilaianService.getAllSupervisi(academicYear, semester);
 
-  // Data supervisi milik user sendiri (untuk tampilan Guru)
+  // Data supervisi milik user sendiri (untuk tampilan Guru / Tendik / OB)
   const myRecord = currentUser
     ? penilaianService.getSupervisi(currentUser.nip, academicYear, semester)
     : undefined;
 
-  const myProgress = currentUser ? dbService.calculateTeacherProgress(currentUser.nip) : null;
-  const myEffectiveAdmin = (myRecord && myRecord.administrasi > 0)
-    ? myRecord.administrasi
-    : (myProgress ? myProgress.percentage : 0);
+  const myProgress = (!isSelfNonGuru && currentUser) ? dbService.calculateTeacherProgress(currentUser.nip) : null;
+  const myEffectiveAdmin = isSelfNonGuru
+    ? (myRecord?.administrasi || 0)
+    : ((myRecord && myRecord.administrasi > 0)
+      ? myRecord.administrasi
+      : (myProgress ? myProgress.percentage : 0));
 
   const myAvg = (myRecord && myRecord.kbm > 0) || myEffectiveAdmin > 0
     ? Math.round((((myRecord?.kbm || 0) + myEffectiveAdmin) / 2) * 10) / 10
     : 0;
+
+  const livePreviewAdmin = isTargetNonGuru ? (Number(administrasi) || 0) : autoAdministrasiScore;
 
   return (
     <div className="space-y-6">
@@ -172,12 +187,18 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
           )}
           <div>
             <strong className="block font-bold">
-              {canEdit ? 'Akses Pengelolaan Supervisi (Admin & Tim Pimpinan)' : 'Mode Guru: Hasil Supervisi Anda'}
+              {canEdit
+                ? 'Akses Pengelolaan Supervisi (Admin & Tim Pimpinan)'
+                : isSelfNonGuru
+                  ? 'Mode Staf / Tendik: Hasil Supervisi Kinerja Anda'
+                  : 'Mode Guru: Hasil Supervisi Anda'}
             </strong>
             <span>
               {canEdit
-                ? 'Kelola dan input nilai aspek KBM serta kelengkapan administrasi guru.'
-                : 'Bapak/Ibu Guru hanya dapat melihat laporan hasil supervisi diri sendiri. Input dan penilaian resmi dilakukan oleh Kepala Sekolah & Tim Kurikulum.'}
+                ? 'Kelola dan input nilai supervisi (KBM & Administrasi untuk Guru, atau Pelaksanaan Tugas & Penyelesaian Target untuk akun non-guru).'
+                : isSelfNonGuru
+                  ? 'Anda hanya dapat melihat laporan hasil supervisi pelaksanaan tugas dan penyelesaian target kerja diri sendiri. Penilaian resmi dilakukan oleh Kepala Sekolah & Tim Pimpinan.'
+                  : 'Bapak/Ibu Guru hanya dapat melihat laporan hasil supervisi diri sendiri. Input dan penilaian resmi dilakukan oleh Kepala Sekolah & Tim Kurikulum.'}
             </span>
           </div>
         </div>
@@ -189,24 +210,32 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
         )}
       </div>
 
-      {/* TAMPILAN KHUSUS GURU (HANYA MELIHAT DIRINYA SENDIRI) */}
+      {/* TAMPILAN KHUSUS GURU / NON-GURU (HANYA MELIHAT DIRINYA SENDIRI) */}
       {!canEdit ? (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
-              <span className="text-xs font-bold text-slate-500 uppercase block">1a. Nilai KBM</span>
+              <span className="text-xs font-bold text-slate-500 uppercase block">
+                {isSelfNonGuru ? '1a. Melaksanakan Tugas dengan Baik' : '1a. Nilai KBM'}
+              </span>
               <div className="flex items-baseline gap-2">
                 <span className="text-3xl font-black text-purple-700">{myRecord?.kbm || '-'}</span>
                 <span className="text-xs text-slate-400">/ 100</span>
               </div>
-              <p className="text-[11px] text-slate-500">Kinerja mengajar di kelas, apersepsi, & interaksi siswa.</p>
+              <p className="text-[11px] text-slate-500">
+                {isSelfNonGuru
+                  ? 'Kualitas pelaksanaan tugas harian, ketelitian, & tanggung jawab kerja.'
+                  : 'Kinerja mengajar di kelas, apersepsi, & interaksi siswa.'}
+              </p>
             </div>
 
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-500 uppercase block">1b. Kelengkapan Administrasi</span>
-                {myProgress && (
-                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-500 uppercase block">
+                  {isSelfNonGuru ? '1b. Menyelesaikan Tugas Sesuai Target' : '1b. Kelengkapan Administrasi'}
+                </span>
+                {!isSelfNonGuru && myProgress && (
+                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1 shrink-0">
                     <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
                     {myProgress.percentage}% Perangkat
                   </span>
@@ -217,7 +246,9 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                 <span className="text-xs text-slate-400">/ 100</span>
               </div>
               <p className="text-[11px] text-slate-500">
-                {myRecord && myRecord.administrasi > 0 ? (
+                {isSelfNonGuru ? (
+                  <span>Ketepatan waktu dan ketercapaian target penyelesaian tugas pokok.</span>
+                ) : myRecord && myRecord.administrasi > 0 ? (
                   <span>Modul Ajar, CP, ATP, Prota, Promes, & Jurnal Mengajar.</span>
                 ) : (
                   <span className="text-emerald-700 font-semibold">
@@ -235,7 +266,11 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                   {myAvg >= 91 ? 'Amat Baik' : myAvg >= 81 ? 'Baik' : myAvg > 0 ? 'Cukup' : 'Belum Dinilai'}
                 </span>
               </div>
-              <p className="text-[11px] text-purple-200">Kombinasi skor KBM dan kelengkapan administrasi.</p>
+              <p className="text-[11px] text-purple-200">
+                {isSelfNonGuru
+                  ? 'Kombinasi skor pelaksanaan tugas dengan baik dan penyelesaian sesuai target.'
+                  : 'Kombinasi skor KBM dan kelengkapan administrasi.'}
+              </p>
             </div>
           </div>
 
@@ -261,9 +296,16 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
             </h3>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Pilih Guru / Diktendik
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-xs font-bold text-slate-700">
+                  Pilih Guru / Diktendik
+                </label>
+                {isTargetNonGuru && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                    Akun Non-Guru ({selectedTeacher?.role || selectedTeacher?.mapel || 'Tendik'})
+                  </span>
+                )}
+              </div>
               <select
                 value={selectedNip}
                 onChange={(e) => handleSelectTeacher(e.target.value)}
@@ -271,7 +313,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
               >
                 {evaluatedTeachers.map((t) => (
                   <option key={t.nip} value={t.nip}>
-                    {t.nama} ({t.mapel || 'Guru'})
+                    {t.nama} ({t.mapel || t.role || 'Guru'})
                   </option>
                 ))}
               </select>
@@ -279,11 +321,11 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
 
             <form onSubmit={handleSave} className="space-y-4">
               <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-bold text-slate-800">
-                    1a. KBM (Kegiatan Belajar Mengajar)
+                    {isTargetNonGuru ? '1a. Melaksanakan Tugas dengan Baik' : '1a. KBM (Kegiatan Belajar Mengajar)'}
                   </label>
-                  <span className="text-xs font-black text-purple-700">{kbm} / 100</span>
+                  <span className="text-xs font-black text-purple-700 shrink-0">{kbm} / 100</span>
                 </div>
                 <DecimalScoreInput
                   value={kbm}
@@ -294,41 +336,62 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                 />
               </div>
 
-              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                    <span>1b. Administrasi Guru</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">
-                      <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-                      Perangkat: {autoAdministrasiScore}%
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 border border-slate-300 flex items-center gap-1">
-                      <Lock className="w-2.5 h-2.5 text-slate-600" />
-                      Terkunci Otomatis
-                    </span>
-                  </label>
-                  <span className="text-xs font-black text-purple-700">{autoAdministrasiScore} / 100</span>
-                </div>
-                <div className="relative">
-                  <input
-                    type="number"
-                    readOnly
-                    disabled
-                    value={autoAdministrasiScore}
-                    className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 bg-slate-100/90 text-xs font-bold text-slate-700 cursor-not-allowed select-none focus:outline-none"
-                    title="Nilai administrasi terkunci karena otomatis dihitung dari kelengkapan upload perangkat guru."
+              {isTargetNonGuru ? (
+                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-slate-800">
+                      1b. Menyelesaikan Tugas Sesuai Target
+                    </label>
+                    <span className="text-xs font-black text-purple-700 shrink-0">{administrasi} / 100</span>
+                  </div>
+                  <DecimalScoreInput
+                    value={administrasi}
+                    onChange={setAdministrasi}
+                    resetKey={`adm-${selectedNip}-${academicYear}-${semester}-${refreshTrigger}`}
+                    placeholder="Skor 0 - 100 (contoh: 92.5)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:border-purple-600 outline-none"
                   />
-                  <Lock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Khusus akun non-guru (Tendik / OB): penilaian tidak menggunakan Perangkat Pembelajaran, silakan isi langsung skor penyelesaian target kerja.
+                  </p>
                 </div>
-                <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] pt-0.5 text-slate-500">
-                  <span>
-                    Upload Perangkat: <strong className="text-slate-800 font-bold">{teacherProgress?.filledSlots || 0}</strong> dari {teacherProgress?.totalSlots || 36} kategori
-                  </span>
-                  <span className="font-bold text-emerald-700">
-                    {autoAdministrasiScore}% → Skor {autoAdministrasiScore} (Otomatis)
-                  </span>
+              ) : (
+                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                      <span>1b. Administrasi Guru</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1">
+                        <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
+                        Perangkat: {autoAdministrasiScore}%
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700 border border-slate-300 flex items-center gap-1">
+                        <Lock className="w-2.5 h-2.5 text-slate-600" />
+                        Terkunci Otomatis
+                      </span>
+                    </label>
+                    <span className="text-xs font-black text-purple-700">{autoAdministrasiScore} / 100</span>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      readOnly
+                      disabled
+                      value={autoAdministrasiScore}
+                      className="w-full px-3 py-2 pr-9 rounded-xl border border-slate-200 bg-slate-100/90 text-xs font-bold text-slate-700 cursor-not-allowed select-none focus:outline-none"
+                      title="Nilai administrasi terkunci karena otomatis dihitung dari kelengkapan upload perangkat guru."
+                    />
+                    <Lock className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] pt-0.5 text-slate-500">
+                    <span>
+                      Upload Perangkat: <strong className="text-slate-800 font-bold">{teacherProgress?.filledSlots || 0}</strong> dari {teacherProgress?.totalSlots || 36} kategori
+                    </span>
+                    <span className="font-bold text-emerald-700">
+                      {autoAdministrasiScore}% → Skor {autoAdministrasiScore} (Otomatis)
+                    </span>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
@@ -351,7 +414,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
               <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-purple-900">Rata-rata Supervisi:</span>
                 <span className="text-sm font-black text-purple-800">
-                  {kbm > 0 || autoAdministrasiScore > 0 ? Math.round(((kbm + autoAdministrasiScore) / 2) * 10) / 10 : 0}
+                  {kbm > 0 || livePreviewAdmin > 0 ? Math.round(((kbm + livePreviewAdmin) / 2) * 10) / 10 : 0}
                 </span>
               </div>
 
@@ -393,9 +456,13 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                 <thead>
                   <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold">
                     <th className="py-2.5 px-3 text-center w-10">No</th>
-                    <th className="py-2.5 px-3">Nama Guru</th>
-                    <th className="py-2.5 px-2 text-center">1a. KBM</th>
-                    <th className="py-2.5 px-2 text-center">1b. Administrasi</th>
+                    <th className="py-2.5 px-3">Nama Diktendik</th>
+                    <th className="py-2.5 px-2 text-center" title="Guru: KBM | Non-Guru: Melaksanakan Tugas dengan Baik">
+                      1a. KBM / Tugas Baik
+                    </th>
+                    <th className="py-2.5 px-2 text-center" title="Guru: Administrasi | Non-Guru: Menyelesaikan Tugas Sesuai Target">
+                      1b. Adm / Target Tugas
+                    </th>
                     <th className="py-2.5 px-2 text-center bg-purple-100/50 text-purple-900 font-black">Rata-rata</th>
                     <th className="py-2.5 px-3">Catatan</th>
                     <th className="py-2.5 px-2 text-center">Aksi</th>
@@ -403,12 +470,13 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {evaluatedTeachers.map((t, idx) => {
+                    const rowIsNonGuru = isTendikOrOBRole(t);
                     const rec = allSupervisi.find((s) => s.target_nip === t.nip);
-                    const tProg = dbService.calculateTeacherProgress(t.nip);
+                    const tProg = !rowIsNonGuru ? dbService.calculateTeacherProgress(t.nip) : null;
                     const autoScore = tProg ? tProg.percentage : 0;
-                    const effectiveAdmin = (rec && rec.administrasi > 0)
-                      ? rec.administrasi
-                      : autoScore;
+                    const effectiveAdmin = rowIsNonGuru
+                      ? (rec?.administrasi || 0)
+                      : ((rec && rec.administrasi > 0) ? rec.administrasi : autoScore);
                     const kbmVal = rec?.kbm || 0;
                     const avg = (kbmVal > 0 || effectiveAdmin > 0)
                       ? Math.round(((kbmVal + effectiveAdmin) / 2) * 10) / 10
@@ -421,19 +489,30 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                       >
                         <td className="py-2.5 px-3 text-center font-bold text-slate-400">{idx + 1}</td>
                         <td className="py-2.5 px-3">
-                          <span className="font-bold text-slate-900 block">{t.nama}</span>
-                          <span className="text-[10px] text-slate-400 font-mono">{t.nip} • {t.mapel || 'Guru'}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-slate-900">{t.nama}</span>
+                            {rowIsNonGuru && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                                Non-Guru
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-slate-400 font-mono block">
+                            {t.nip} • {t.mapel || t.role || 'Guru'}
+                          </span>
                         </td>
                         <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
                           {rec?.kbm ?? '-'}
                         </td>
                         <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
-                          {rec && rec.administrasi > 0 ? (
+                          {rowIsNonGuru ? (
+                            <span>{rec && rec.administrasi > 0 ? rec.administrasi : '-'}</span>
+                          ) : rec && rec.administrasi > 0 ? (
                             <span>{rec.administrasi}</span>
                           ) : (
                             <span
                               className="text-emerald-700 font-bold inline-flex items-center gap-0.5"
-                              title={`Otomatis dari Kelengkapan Upload Perangkat: ${tProg.percentage}% (${tProg.filledSlots}/${tProg.totalSlots} kategori)`}
+                              title={`Otomatis dari Kelengkapan Upload Perangkat: ${tProg?.percentage || 0}% (${tProg?.filledSlots || 0}/${tProg?.totalSlots || 36} kategori)`}
                             >
                               {effectiveAdmin > 0 ? effectiveAdmin : 0}
                               <span className="text-[9px] text-emerald-600 font-sans font-normal">(auto)</span>

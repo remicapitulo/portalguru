@@ -589,8 +589,9 @@ function getOrCreateSheet(sheetName) {
       sheet.getRange("A1:E1").setFontWeight("bold").setBackground("#e2e8f0");
     } else if (sheetName === "usulan_guru") {
       sheet = ss.insertSheet(sheetName);
-      sheet.appendRow(["Nama", "NIP", "Mapel", "Tanggal_Usulan", "Isi_Usulan", "Status"]);
-      sheet.getRange("A1:F1").setFontWeight("bold").setBackground("#e2e8f0");
+      // Kolom F dikosongkan karena status kirim diisi otomatis dari database SIPOSE
+      sheet.appendRow(["Nama", "NIP", "Mapel", "Tanggal_Usulan", "Isi_Usulan"]);
+      sheet.getRange("A1:E1").setFontWeight("bold").setBackground("#e2e8f0");
     } else if (sheetName === "event") {
       sheet = ss.insertSheet(sheetName);
       sheet.appendRow([
@@ -618,6 +619,28 @@ function getOrCreateSheet(sheetName) {
       sheet.appendRow(["vice_headmaster_title", "${viceHeadmasterTitle.trim() || 'Tim Kurikulum'}", "Jabatan Penandatangan (Tanda Tangan Kanan)"]);
       sheet.appendRow(["school_logo_url", "${schoolLogoUrl.trim() || ''}", "URL Gambar Logo Sekolah (Google Drive / Online)"]);
       sheet.appendRow(["logo_folder_id", "${logoFolderId.trim() || '1tFn4GYU5d231gJgqXSphAAGlyueOkljJ'}", "Folder Google Drive Logo Sekolah"]);
+      sheet.appendRow(["piket_location_name", "Gerbang Utama SMPIT Pondok Duta", "Nama Titik Lokasi Piket Penyambutan"]);
+      var latRow = sheet.getLastRow() + 1;
+      sheet.getRange(latRow, 1).setValue("piket_latitude");
+      sheet.getRange(latRow, 2).setNumberFormat("@").setValue("");
+      sheet.getRange(latRow, 3).setValue("Latitude Titik Koordinat Piket (Teks Polos, Contoh: -6.365120)");
+      var lngRow = sheet.getLastRow() + 1;
+      sheet.getRange(lngRow, 1).setValue("piket_longitude");
+      sheet.getRange(lngRow, 2).setNumberFormat("@").setValue("");
+      sheet.getRange(lngRow, 3).setValue("Longitude Titik Koordinat Piket (Teks Polos, Contoh: 106.854320)");
+      var radRow = sheet.getLastRow() + 1;
+      sheet.getRange(radRow, 1).setValue("piket_radius_meter");
+      sheet.getRange(radRow, 2).setNumberFormat("0").setValue(50);
+      sheet.getRange(radRow, 3).setValue("Radius Area Kehadiran Piket dalam Meter");
+    } else if (sheetName === "Piket") {
+      sheet = ss.insertSheet(sheetName);
+      sheet.appendRow([
+        "ID", "NIP", "Nama_Guru", "Mapel", "Hari", "Tanggal",
+        "Jam_Kehadiran", "Latitude", "Longitude", "Jarak_Meter",
+        "Akurasi_GPS", "Sumber_Waktu", "Created_At"
+      ]);
+      sheet.getRange("A1:M1").setFontWeight("bold").setBackground("#dcfce7");
+      SpreadsheetApp.flush();
     } else {
       sheet = ss.insertSheet(sheetName);
     }
@@ -818,6 +841,31 @@ function getEventsData() {
   }
 }
 
+// Helper baca nilai sel teks/status aktual dari sheet "usulan_guru" (abaikan error rumus sementara seperti #REF! / #N/A)
+function normalizeUsulanCell(rawVal) {
+  const val = String(rawVal === null || rawVal === undefined ? "" : rawVal).trim();
+  if (!val) return "";
+  const upper = val.toUpperCase();
+  if (
+    upper === "#REF!" ||
+    upper === "#N/A" ||
+    upper === "#VALUE!" ||
+    upper === "#NAME?" ||
+    upper === "#DIV/0!" ||
+    upper === "#NUM!" ||
+    upper === "#ERROR!" ||
+    upper === "#LOADING!" ||
+    upper === "LOADING..."
+  ) {
+    return "";
+  }
+  return val;
+}
+
+function normalizeUsulanStatus(rawVal) {
+  return normalizeUsulanCell(rawVal);
+}
+
 // ===== AMBIL DATA USULAN DARI SHEET "usulan_guru" =====
 function getUsulanData() {
   try {
@@ -827,18 +875,86 @@ function getUsulanData() {
     const data = sheet.getDataRange().getValues();
     if (data.length <= 1) return [];
 
+    // Baca kolom Status (default F / index 5) serta Tanggapan (default G-I) yang diisi otomatis dari SIPOSE
+    const headers = data[0].map(h => String(h === null || h === undefined ? "" : h).trim().toLowerCase());
+    const hasAnyKeyword = (text, keywords) => {
+      for (let k = 0; k < keywords.length; k++) {
+        if (text.indexOf(keywords[k]) !== -1) return true;
+      }
+      return false;
+    };
+
+    let statusColIdx = headers.findIndex(h => h === "status");
+    if (statusColIdx < 5) {
+      statusColIdx = headers.findIndex(h => h.indexOf("status") !== -1);
+    }
+    if (statusColIdx < 5) statusColIdx = 5;
+
+    const usedCols = [statusColIdx];
+    const findHeaderCol = (includeKeywords, excludeKeywords) => {
+      for (let c = 5; c < headers.length; c++) {
+        if (usedCols.indexOf(c) !== -1) continue;
+        const h = headers[c];
+        if (!h) continue;
+        if (excludeKeywords && hasAnyKeyword(h, excludeKeywords)) continue;
+        if (hasAnyKeyword(h, includeKeywords)) {
+          usedCols.push(c);
+          return c;
+        }
+      }
+      return -1;
+    };
+
+    let tanggapanColIdx = findHeaderCol(
+      ["tanggapan", "catatan", "komentar", "respon", "balasan", "note", "feedback", "keterangan"],
+      ["tanggal", "tgl", "waktu", "date", "time", "jam", "oleh", "penanggap", "reviewer", "pada", "_at", " at"]
+    );
+    let tanggapanOlehColIdx = findHeaderCol(
+      ["oleh", "penanggap", "reviewer", "admin", "petugas", "pic", "user", "_by", " by"],
+      ["tanggal", "tgl", "waktu", "date", "time", "jam"]
+    );
+    let tanggapanTanggalColIdx = findHeaderCol(
+      ["tanggal", "tgl", "waktu", "date", "time", "jam", "pada", "reviewed_at", "updated_at", "created_at", "responded_at", "_at"],
+      null
+    );
+
+    const pickFallbackCol = (preferredIdx) => {
+      if (usedCols.indexOf(preferredIdx) === -1) {
+        usedCols.push(preferredIdx);
+        return preferredIdx;
+      }
+      for (let c = 6; c <= 8; c++) {
+        if (usedCols.indexOf(c) === -1) {
+          usedCols.push(c);
+          return c;
+        }
+      }
+      return -1;
+    };
+    if (tanggapanColIdx === -1) tanggapanColIdx = pickFallbackCol(6);
+    if (tanggapanOlehColIdx === -1) tanggapanOlehColIdx = pickFallbackCol(7);
+    if (tanggapanTanggalColIdx === -1) tanggapanTanggalColIdx = pickFallbackCol(8);
+
+    const readCol = (row, colIdx) => (colIdx >= 0 && colIdx < row.length ? normalizeUsulanCell(row[colIdx]) : "");
+
     const list = [];
     for (let i = 1; i < data.length; i++) {
       let row = data[i];
-      if (!row[4] && !row[0]) continue;
+      const nama = String(row[0] === null || row[0] === undefined ? "" : row[0]).trim();
+      const isi = String(row[4] === null || row[4] === undefined ? "" : row[4]).trim();
+      if (!isi && !nama) continue;
       list.push({
         rowIndex: i + 1,
-        nama: String(row[0] || "").trim(),
-        nip: String(row[1] || "").trim(),
-        mapel: String(row[2] || "").trim(),
+        nama: nama,
+        nip: String(row[1] === null || row[1] === undefined ? "" : row[1]).trim(),
+        mapel: String(row[2] === null || row[2] === undefined ? "" : row[2]).trim(),
         tanggal: row[3] ? String(row[3]) : "",
-        isi: String(row[4] || "").trim(),
-        status: String(row[5] || "Terkirim").trim()
+        isi: isi,
+        // Hanya membaca kolom Status & Tanggapan dari sheet (tidak mengisi default "Terkirim")
+        status: readCol(row, statusColIdx),
+        tanggapan_admin: readCol(row, tanggapanColIdx),
+        tanggapan_oleh: readCol(row, tanggapanOlehColIdx),
+        tanggapan_tanggal: readCol(row, tanggapanTanggalColIdx)
       });
     }
     return list;
@@ -1468,6 +1584,18 @@ function doGet(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
+    if (action === "getPiket") {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        data: getPiketData()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === "getServerTime") {
+      return ContentService.createTextOutput(JSON.stringify(getServerTimePayload()))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === "getAll" || action === "syncAll") {
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
@@ -1476,7 +1604,8 @@ function doGet(e) {
         settings: getSettingsFromSheet(),
         users: getUsersFromSheet(),
         perangkat: getUploadRecords(),
-        usulan: getUsulanData()
+        usulan: getUsulanData(),
+        piket: getPiketData()
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1531,6 +1660,10 @@ function doPost(e) {
       result = addUsulanToSheet(requestData.userNip, requestData.isiUsulan);
     } else if (action === "deleteUsulan") {
       result = deleteUsulanFromSheet(requestData.rowIndex);
+    } else if (action === "recordPiket") {
+      result = recordPiketToSheet(requestData);
+    } else if (action === "deletePiket") {
+      result = deletePiketFromSheet(requestData.id, requestData.rowIndex);
     }
 
     return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
@@ -1574,8 +1707,86 @@ function normalizeSettingKey(rawKey) {
   if (k.indexOf("logo") !== -1) return "school_logo_url";
   if (k.indexOf("drive_folder_perangkat") !== -1 || k.indexOf("folder_perangkat") !== -1) return "drive_folder_perangkat_id";
   if (k.indexOf("drive_folder") !== -1 || k.indexOf("folder_drive") !== -1 || k.indexOf("folder_arsip") !== -1) return "drive_folder_id";
+
+  // 6. Konfigurasi GPS Piket Penyambutan
+  if (k === "piket_latitude" || k === "piket_lat") return "piket_latitude";
+  if (k === "piket_longitude" || k === "piket_lng" || k === "piket_lon") return "piket_longitude";
+  if (k === "piket_radius_meter" || k === "piket_radius") return "piket_radius_meter";
+  if (k === "piket_location_name" || k === "piket_lokasi") return "piket_location_name";
   
   return k;
+}
+
+function normalizePiketCoord(raw, kind) {
+  if (raw === undefined || raw === null) return "";
+  var s = String(raw).trim().replace(/^'+/, "").replace(/\\s+/g, "");
+  if (!s) return "";
+  var minVal = kind === "lat" ? -90 : -180;
+  var maxVal = kind === "lat" ? 90 : 180;
+
+  function fmt(num) {
+    if (!isFinite(num) || num < minVal || num > maxVal || num === 0) return "";
+    return num.toFixed(6);
+  }
+
+  // Koma desimal Indonesia (contoh: "-6,369335")
+  if (s.indexOf(",") !== -1 && s.indexOf(".") === -1) {
+    var c1 = fmt(Number(s.replace(",", ".")));
+    if (c1) return c1;
+  }
+
+  // Format titik desimal standar atau angka dalam rentang valid
+  if (/^-?\\d+(?:\\.\\d+)?$/.test(s)) {
+    var n = Number(s);
+    if (isFinite(n) && n >= minVal && n <= maxVal) {
+      return n === 0 ? "" : n.toFixed(6);
+    }
+  }
+
+  // Campuran titik ribuan dan koma desimal
+  if (s.indexOf(".") !== -1 && s.indexOf(",") !== -1) {
+    var c2 = fmt(Number(s.replace(/\\./g, "").replace(",", ".")));
+    if (c2) return c2;
+  }
+
+  // Pemulihan otomatis jika Google Sheets locale Indonesia mengubah titik menjadi ribuan
+  // Contoh: "-636.933.492.728.361" -> "-6.369335", "10.684.988.906.886.900" -> "106.849889"
+  var isNeg = s.charAt(0) === "-";
+  var digits = s.replace(/[^0-9]/g, "");
+  if (digits.length >= 6) {
+    var intDigits = 1;
+    if (kind === "lat") {
+      if (isNeg && (digits.indexOf("10") === 0 || digits.indexOf("11") === 0)) {
+        intDigits = 2;
+      } else {
+        intDigits = 1;
+      }
+    } else {
+      if (digits.charAt(0) === "1") {
+        intDigits = 3;
+      } else if (Number(digits.slice(0, 2)) >= 90) {
+        intDigits = 2;
+      } else {
+        intDigits = 3;
+      }
+    }
+    if (digits.length > intDigits) {
+      var reconstructed = (isNeg ? "-" : "") + digits.slice(0, intDigits) + "." + digits.slice(intDigits);
+      var c3 = fmt(Number(reconstructed));
+      if (c3) return c3;
+    }
+  }
+
+  return "";
+}
+
+function normalizePiketRadius(raw) {
+  if (raw === undefined || raw === null) return "";
+  var cleaned = String(raw).trim().replace(/^'+/, "").replace(/[^0-9.,]/g, "").replace(",", ".");
+  if (!cleaned) return "";
+  var n = Number(cleaned);
+  if (!isFinite(n) || n <= 0) return "";
+  return String(Math.max(10, Math.min(10000, Math.round(n))));
 }
 
 function getSettingsFromSheet() {
@@ -1625,9 +1836,15 @@ function getSettingsFromSheet() {
           var hKey = normalizeSettingKey(data[0][c]);
           var hVal = data[1][c];
           if (hKey && hVal !== undefined && hVal !== null && String(hVal).trim() !== "") {
-            settings[hKey] = String(hVal).trim();
-            if (hKey === "vice_headmaster_nip") settings["vice_headmaster_nik"] = String(hVal).trim();
-            if (hKey === "headmaster_nip") settings["headmaster_nik"] = String(hVal).trim();
+            var hClean = String(hVal).trim();
+            if (hKey === "piket_latitude") hClean = normalizePiketCoord(hVal, "lat");
+            if (hKey === "piket_longitude") hClean = normalizePiketCoord(hVal, "lng");
+            if (hKey === "piket_radius_meter") hClean = normalizePiketRadius(hVal);
+            if (hClean !== "") {
+              settings[hKey] = hClean;
+              if (hKey === "vice_headmaster_nip") settings["vice_headmaster_nik"] = hClean;
+              if (hKey === "headmaster_nip") settings["headmaster_nik"] = hClean;
+            }
           }
         }
       }
@@ -1651,9 +1868,15 @@ function getSettingsFromSheet() {
         if (!rawKey) continue;
         var normKey = normalizeSettingKey(rawKey);
         if (normKey && rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "") {
-          settings[normKey] = String(rawVal).trim();
-          if (normKey === "vice_headmaster_nip") settings["vice_headmaster_nik"] = String(rawVal).trim();
-          if (normKey === "headmaster_nip") settings["headmaster_nik"] = String(rawVal).trim();
+          var vClean = String(rawVal).trim();
+          if (normKey === "piket_latitude") vClean = normalizePiketCoord(rawVal, "lat");
+          if (normKey === "piket_longitude") vClean = normalizePiketCoord(rawVal, "lng");
+          if (normKey === "piket_radius_meter") vClean = normalizePiketRadius(rawVal);
+          if (vClean !== "") {
+            settings[normKey] = vClean;
+            if (normKey === "vice_headmaster_nip") settings["vice_headmaster_nik"] = vClean;
+            if (normKey === "headmaster_nip") settings["headmaster_nik"] = vClean;
+          }
         }
       }
     }
@@ -1712,9 +1935,14 @@ function saveSettingsToSheet(settingsData) {
       vice_headmaster_nip: "NIK / NIP Wakil Kepala Sekolah",
       vice_headmaster_title: "Jabatan Penandatangan Kanan",
       school_logo_url: "URL Gambar Logo Sekolah (Google Drive / Online)",
-      logo_folder_id: "ID Folder Google Drive Tempat Logo Disimpan"
+      logo_folder_id: "ID Folder Google Drive Tempat Logo Disimpan",
+      piket_location_name: "Nama Titik Lokasi Piket Penyambutan",
+      piket_latitude: "Latitude Titik Koordinat Piket Penyambutan",
+      piket_longitude: "Longitude Titik Koordinat Piket Penyambutan",
+      piket_radius_meter: "Radius Jarak Melingkar Kehadiran Piket (Meter)"
     };
 
+    var savedData = {};
     var keys = Object.keys(settingsData);
     for (var j = 0; j < keys.length; j++) {
       var origKey = keys[j];
@@ -1723,19 +1951,58 @@ function saveSettingsToSheet(settingsData) {
       if (val === undefined || val === null) continue;
       val = String(val).trim();
 
-      if (existingRowMap[keyNorm]) {
-        sheet.getRange(existingRowMap[keyNorm], 2).setValue(val);
+      var isCoordKey = keyNorm === "piket_latitude" || keyNorm === "piket_longitude";
+      if (keyNorm === "piket_latitude") {
+        var normLat = normalizePiketCoord(val, "lat");
+        if (normLat) val = normLat;
+      } else if (keyNorm === "piket_longitude") {
+        var normLng = normalizePiketCoord(val, "lng");
+        if (normLng) val = normLng;
+      } else if (keyNorm === "piket_radius_meter") {
+        var normRad = normalizePiketRadius(val);
+        if (normRad) val = normRad;
+      }
+
+      savedData[origKey] = val;
+
+      var targetRow = existingRowMap[keyNorm];
+      if (targetRow) {
+        var existingCell = sheet.getRange(targetRow, 2);
+        if (isCoordKey) {
+          // Format teks polos '@' SEBELUM setValue agar locale Indonesia tidak mengubah titik desimal jadi ribuan
+          existingCell.setNumberFormat("@");
+          existingCell.setValue(val);
+        } else if (keyNorm === "piket_radius_meter") {
+          existingCell.setNumberFormat("0");
+          existingCell.setValue(Number(val) || 50);
+        } else {
+          existingCell.setValue(val);
+        }
       } else {
         var desc = descriptions[keyNorm] || "";
-        sheet.appendRow([origKey, val, desc]);
-        existingRowMap[keyNorm] = sheet.getLastRow();
+        var newRow = sheet.getLastRow() + 1;
+        sheet.getRange(newRow, 1).setValue(origKey);
+        var newValCell = sheet.getRange(newRow, 2);
+        if (isCoordKey) {
+          newValCell.setNumberFormat("@");
+          newValCell.setValue(val);
+        } else if (keyNorm === "piket_radius_meter") {
+          newValCell.setNumberFormat("0");
+          newValCell.setValue(Number(val) || 50);
+        } else {
+          newValCell.setValue(val);
+        }
+        sheet.getRange(newRow, 3).setValue(desc);
+        existingRowMap[keyNorm] = newRow;
       }
     }
+
+    SpreadsheetApp.flush();
 
     return {
       success: true,
       message: "Data profil pimpinan, penandatangan, dan logo berhasil disimpan di database sheet 'settings'!",
-      data: settingsData
+      data: savedData
     };
   } catch (err) {
     Logger.log("Error saveSettingsToSheet: " + err.toString());
@@ -1875,17 +2142,288 @@ function addUsulanToSheet(userNip, isiUsulan) {
   const found = users.find(u => u.nip === String(userNip).trim()) || { nama: userNip, mapel: "-" };
   const sheet = getOrCreateSheet("usulan_guru");
   const tgl = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
-  sheet.appendRow([found.nama, userNip, found.mapel, tgl, isiUsulan, "Terkirim"]);
-  return { success: true, message: "Usulan berhasil disimpan." };
+
+  // Cari baris kosong berikutnya berdasarkan kolom A-E saja agar tidak tergeser/bentrok dengan rumus kolom F (SIPOSE)
+  const lastRow = Math.max(sheet.getLastRow(), 1);
+  const valuesAE = sheet.getRange(1, 1, lastRow, 5).getValues();
+  let nextRow = 2;
+  for (let i = valuesAE.length - 1; i >= 1; i--) {
+    const hasData = valuesAE[i].some(cell => String(cell === null || cell === undefined ? "" : cell).trim() !== "");
+    if (hasData) {
+      nextRow = i + 2;
+      break;
+    }
+  }
+
+  // Hanya tulis kolom A-E. Kolom F (Status) TIDAK diisi agar tidak menimpa rumus otomatis dari SIPOSE.
+  sheet.getRange(nextRow, 1, 1, 5).setValues([[found.nama, userNip, found.mapel, tgl, isiUsulan]]);
+  SpreadsheetApp.flush();
+  const currentStatus = sheet.getMaxColumns() >= 6
+    ? normalizeUsulanStatus(sheet.getRange(nextRow, 6).getDisplayValue())
+    : "";
+  return {
+    success: true,
+    message: "Usulan berhasil disimpan.",
+    rowIndex: nextRow,
+    tanggal: tgl,
+    status: currentStatus
+  };
+}
+
+function isUsulanStatusLocked(rawStatus) {
+  const s = normalizeUsulanStatus(rawStatus).toLowerCase();
+  if (!s) return false;
+  if (s.indexOf("belum diproses") !== -1 || s.indexOf("belum proses") !== -1) return false;
+  return (
+    s.indexOf("diterima") !== -1 ||
+    s.indexOf("proses") !== -1 ||
+    s.indexOf("ditolak") !== -1 ||
+    s.indexOf("pending") !== -1
+  );
 }
 
 function deleteUsulanFromSheet(rowIndex) {
   const sheet = getOrCreateSheet("usulan_guru");
   if (rowIndex > 1 && rowIndex <= sheet.getLastRow()) {
+    if (sheet.getMaxColumns() >= 6) {
+      const colCount = Math.min(Math.max(sheet.getLastColumn(), 6), sheet.getMaxColumns());
+      const headers = sheet.getRange(1, 1, 1, colCount).getValues()[0]
+        .map(h => String(h === null || h === undefined ? "" : h).trim().toLowerCase());
+      let statusColIdx = headers.findIndex(h => h === "status");
+      if (statusColIdx < 5) {
+        statusColIdx = headers.findIndex(h => h.indexOf("status") !== -1);
+      }
+      if (statusColIdx < 5) statusColIdx = 5;
+      const currentStatus = normalizeUsulanStatus(sheet.getRange(rowIndex, statusColIdx + 1).getDisplayValue());
+      if (isUsulanStatusLocked(currentStatus)) {
+        return {
+          success: false,
+          locked: true,
+          status: currentStatus,
+          message: 'Usulan dengan status "' + currentStatus + '" tidak dapat dihapus.'
+        };
+      }
+    }
     sheet.deleteRow(rowIndex);
     return { success: true, message: "Usulan berhasil dihapus." };
   }
   return { success: false, message: "Baris usulan tidak valid." };
+}
+
+// ===== PIKET PENYAMBUTAN GURU (SHEET "Piket") =====
+function getIndonesianDayName(dateObj) {
+  const days = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+  const isoDay = Number(Utilities.formatDate(dateObj, "Asia/Jakarta", "u"));
+  if (isoDay === 7) return "Minggu";
+  return days[isoDay] || "Senin";
+}
+
+function getServerTimePayload() {
+  const now = new Date();
+  return {
+    success: true,
+    epochMs: now.getTime(),
+    iso: now.toISOString(),
+    dateYmd: Utilities.formatDate(now, "Asia/Jakarta", "yyyy-MM-dd"),
+    timeHms: Utilities.formatDate(now, "Asia/Jakarta", "HH:mm:ss"),
+    dayName: getIndonesianDayName(now),
+    timeZone: "Asia/Jakarta",
+    source: "Server Google (WIB)"
+  };
+}
+
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const toRad = function(deg) { return deg * Math.PI / 180; };
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+}
+
+function formatPiketDateCell(val) {
+  if (!val) return "";
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, "Asia/Jakarta", "yyyy-MM-dd");
+  }
+  return String(val).trim();
+}
+
+function formatPiketTimeCell(val) {
+  if (!val) return "";
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, "Asia/Jakarta", "HH:mm:ss");
+  }
+  return String(val).trim();
+}
+
+function getPiketData() {
+  try {
+    const sheet = getOrCreateSheet("Piket");
+    if (!sheet) return [];
+    const data = sheet.getDataRange().getValues();
+    if (data.length <= 1) return [];
+
+    const list = [];
+    for (let i = 1; i < data.length; i++) {
+      const row = data[i];
+      const nama = String(row[2] === null || row[2] === undefined ? "" : row[2]).trim();
+      const nip = String(row[1] === null || row[1] === undefined ? "" : row[1]).trim();
+      if (!nama && !nip) continue;
+      list.push({
+        rowIndex: i + 1,
+        id: String(row[0] || ("PKT-ROW-" + (i + 1))).trim(),
+        nip: nip,
+        nama: nama,
+        mapel: String(row[3] || "").trim(),
+        hari: String(row[4] || "").trim(),
+        tanggal: formatPiketDateCell(row[5]),
+        jam_kehadiran: formatPiketTimeCell(row[6]),
+        latitude: (function() { var v = normalizePiketCoord(row[7], "lat"); return v ? Number(v) : ""; })(),
+        longitude: (function() { var v = normalizePiketCoord(row[8], "lng"); return v ? Number(v) : ""; })(),
+        jarak_meter: row[9] !== "" && row[9] !== null && row[9] !== undefined ? Number(row[9]) : "",
+        akurasi_gps: row[10] !== "" && row[10] !== null && row[10] !== undefined ? Number(row[10]) : "",
+        sumber_waktu: String(row[11] || "Server Google (WIB)").trim(),
+        created_at: row[12] ? String(row[12]) : ""
+      });
+    }
+    return list;
+  } catch (err) {
+    return [];
+  }
+}
+
+function recordPiketToSheet(payload) {
+  try {
+    const userNip = String(payload.userNip || "").trim();
+    const userNama = String(payload.userNama || userNip).trim();
+    const userMapel = String(payload.userMapel || "").trim();
+    const lat = Number(payload.latitude);
+    const lng = Number(payload.longitude);
+    const akurasi = Number(payload.akurasiGps || 0);
+
+    if (!userNip) {
+      return { success: false, message: "Identitas guru tidak ditemukan. Silakan login ulang." };
+    }
+    if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) {
+      return { success: false, message: "Koordinat GPS tidak valid. Pastikan GPS HP aktif." };
+    }
+
+    const settings = getSettingsFromSheet();
+    const targetLatStr = normalizePiketCoord(settings.piket_latitude, "lat");
+    const targetLngStr = normalizePiketCoord(settings.piket_longitude, "lng");
+    const targetLat = parseFloat(targetLatStr);
+    const targetLng = parseFloat(targetLngStr);
+    const maxRadius = parseFloat(normalizePiketRadius(settings.piket_radius_meter)) > 0
+      ? parseFloat(normalizePiketRadius(settings.piket_radius_meter))
+      : 50;
+
+    if (!isFinite(targetLat) || !isFinite(targetLng)) {
+      return {
+        success: false,
+        message: "Titik koordinat GPS sekolah belum diatur oleh Administrator."
+      };
+    }
+
+    const distance = haversineMeters(lat, lng, targetLat, targetLng);
+    if (distance > maxRadius) {
+      return {
+        success: false,
+        outsideRadius: true,
+        message: "Anda berada " + Math.round(distance) + " meter dari titik lokasi (batas maksimal " + maxRadius + " meter)."
+      };
+    }
+
+    const sheet = getOrCreateSheet("Piket");
+    const now = new Date();
+    const tanggal = Utilities.formatDate(now, "Asia/Jakarta", "yyyy-MM-dd");
+    const jam = Utilities.formatDate(now, "Asia/Jakarta", "HH:mm:ss");
+    const hari = getIndonesianDayName(now);
+    const createdAt = Utilities.formatDate(now, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss") + " WIB";
+
+    // Cegah duplikasi kehadiran di tanggal yang sama untuk guru yang sama
+    const existing = sheet.getDataRange().getValues();
+    for (let i = 1; i < existing.length; i++) {
+      const rowNip = String(existing[i][1] || "").trim().toLowerCase();
+      const rowTgl = formatPiketDateCell(existing[i][5]);
+      if (rowNip === userNip.toLowerCase() && rowTgl === tanggal) {
+        return {
+          success: false,
+          duplicate: true,
+          message: "Anda sudah melakukan absensi Piket Penyambutan hari ini pada pukul " + formatPiketTimeCell(existing[i][6]) + " WIB."
+        };
+      }
+    }
+
+    const safeNip = userNip.replace(/[^a-zA-Z0-9]/g, "");
+    const id = "PKT-" + tanggal.replace(/-/g, "") + "-" + safeNip;
+    const sumberWaktu = "Server Google (WIB)";
+    const latStr = lat.toFixed(6);
+    const lngStr = lng.toFixed(6);
+    const newRow = sheet.getLastRow() + 1;
+    sheet.getRange(newRow, 1, 1, 13).setValues([[
+      id, userNip, userNama, userMapel, hari, tanggal,
+      jam, latStr, lngStr, distance, Math.round(akurasi), sumberWaktu, createdAt
+    ]]);
+    // Pastikan koordinat GPS tersimpan sebagai teks polos '@' agar locale Indonesia tidak merusak desimal
+    sheet.getRange(newRow, 8, 1, 2).setNumberFormat("@").setValues([[latStr, lngStr]]);
+    SpreadsheetApp.flush();
+
+    return {
+      success: true,
+      message: "Kehadiran Piket Penyambutan berhasil dicatat pada pukul " + jam + " WIB.",
+      data: {
+        id: id,
+        rowIndex: sheet.getLastRow(),
+        nip: userNip,
+        nama: userNama,
+        mapel: userMapel,
+        hari: hari,
+        tanggal: tanggal,
+        jam_kehadiran: jam,
+        latitude: lat,
+        longitude: lng,
+        jarak_meter: distance,
+        akurasi_gps: Math.round(akurasi),
+        sumber_waktu: sumberWaktu,
+        created_at: createdAt
+      }
+    };
+  } catch (err) {
+    return { success: false, message: "Gagal mencatat kehadiran piket: " + err.toString() };
+  }
+}
+
+function deletePiketFromSheet(id, rowIndex) {
+  try {
+    const sheet = getOrCreateSheet("Piket");
+    const lastRow = sheet.getLastRow();
+    if (lastRow <= 1) {
+      return { success: false, message: "Data piket kosong." };
+    }
+    if (id) {
+      const targetId = String(id).trim();
+      const data = sheet.getDataRange().getValues();
+      for (let i = data.length - 1; i >= 1; i--) {
+        if (String(data[i][0] || "").trim() === targetId) {
+          sheet.deleteRow(i + 1);
+          return { success: true, message: "Data kehadiran piket berhasil dihapus." };
+        }
+      }
+    }
+    const r = Number(rowIndex || 0);
+    if (r >= 2 && r <= lastRow) {
+      sheet.deleteRow(r);
+      return { success: true, message: "Data kehadiran piket berhasil dihapus." };
+    }
+    return { success: false, message: "Data kehadiran piket tidak ditemukan." };
+  } catch (err) {
+    return { success: false, message: "Gagal menghapus data piket: " + err.toString() };
+  }
 }`;
 
   const copyCode = () => {
@@ -2567,7 +3105,10 @@ function deleteUsulanFromSheet(rowIndex) {
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-1">
                 <span className="font-extrabold text-amber-900 block">Sheet &ldquo;usulan_guru&rdquo;</span>
                 <p className="text-[11px] text-slate-600 leading-relaxed font-mono">
-                  Kolom: A: Nama | B: NIK / NIP | C: Mapel | D: Tanggal_Usulan | E: Isi_Usulan | F: Status
+                  Kolom: A: Nama | B: NIK / NIP | C: Mapel | D: Tanggal_Usulan | E: Isi_Usulan | F: Status | G: Tanggapan | H: Ditanggapi_Oleh | I: Tanggal_Tanggapan
+                </p>
+                <p className="text-[10px] text-amber-800 font-medium mt-0.5">
+                  Portal hanya menulis kolom A&ndash;E dan hanya membaca kolom F&ndash;I tanpa mengisinya agar rumus status &amp; tanggapan dari SIPOSE tetap aman.
                 </p>
               </div>
 
@@ -2584,7 +3125,17 @@ function deleteUsulanFromSheet(rowIndex) {
                   Kolom: A: Pengaturan (Key) | B: Nilai (Value) | C: Keterangan
                 </p>
                 <p className="text-[10px] text-indigo-700 font-medium mt-0.5">
-                  Menyimpan otomatis profil pimpinan, penandatangan, dan tautan logo Google Drive.
+                  Menyimpan otomatis profil pimpinan, penandatangan, tautan logo Google Drive, serta titik koordinat &amp; radius Piket.
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200/90 space-y-1">
+                <span className="font-extrabold text-emerald-900 block">Sheet &ldquo;Piket&rdquo; (Piket Penyambutan)</span>
+                <p className="text-[11px] text-slate-600 leading-relaxed font-mono">
+                  Kolom: A: ID | B: NIP | C: Nama_Guru | D: Mapel | E: Hari | F: Tanggal | G: Jam_Kehadiran | H: Latitude | I: Longitude | J: Jarak_Meter | K: Akurasi_GPS | L: Sumber_Waktu | M: Created_At
+                </p>
+                <p className="text-[10px] text-emerald-800 font-medium mt-0.5">
+                  Waktu kehadiran dihitung otomatis oleh server internet (WIB) dan dibatasi radius melingkar GPS dari koordinat sekolah.
                 </p>
               </div>
             </div>

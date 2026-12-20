@@ -27,6 +27,7 @@ import {
   INDIKATOR_PENILAIAN,
   PENILAIAN_SPREADSHEET_ID,
 } from '../../db/penilaianService';
+import { isTendikOrOBRole } from '../../utils/roles';
 
 interface RaporDiktendikTabProps {
   currentUser: User | null;
@@ -170,8 +171,8 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
                 <th rowspan="2">Catatan Yayasan</th>
               </tr>
               <tr>
-                <th>1a. KBM</th>
-                <th>1b. Adm</th>
+                <th>1a. KBM / Tugas</th>
+                <th>1b. Adm / Target</th>
                 <th>Rata</th>
                 <th>2a. Hadir</th>
                 <th>2b. Terlambat</th>
@@ -544,8 +545,8 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
               </tr>
               <tr className="bg-slate-800 text-slate-300 text-[9px] uppercase border-b border-slate-700">
                 {/* 1. Supervisi */}
-                <th className="py-1 px-1.5 text-center">1a. KBM</th>
-                <th className="py-1 px-1.5 text-center">1b. Adm</th>
+                <th className="py-1 px-1.5 text-center" title="Guru: KBM | Non-Guru: Melaksanakan Tugas dengan Baik">1a. KBM / Tugas</th>
+                <th className="py-1 px-1.5 text-center" title="Guru: Administrasi | Non-Guru: Menyelesaikan Tugas Sesuai Target">1b. Adm / Target</th>
                 <th className="py-1 px-1.5 text-center font-bold text-white bg-purple-900/60">Rata</th>
 
                 {/* 2. Absensi */}
@@ -575,14 +576,23 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredRapor.map((item, idx) => (
+                filteredRapor.map((item, idx) => {
+                  const isNonGuru = isTendikOrOBRole(item.teacher);
+                  return (
                   <tr key={item.teacher.nip} className="hover:bg-purple-50/20 transition">
                     <td className="py-2.5 px-2 text-center font-bold text-slate-400">{idx + 1}</td>
                     <td className="py-2.5 px-3">
-                      <span className="font-bold text-slate-900 block truncate max-w-[150px]">{item.teacher.nama}</span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-slate-900 truncate max-w-[150px]">{item.teacher.nama}</span>
+                        {isNonGuru && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                            Non-Guru
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[10px] text-slate-400 font-mono">NIP: {item.teacher.nip}</span>
                     </td>
-                    <td className="py-2.5 px-2 text-slate-600 truncate max-w-[100px]">{item.teacher.mapel || 'Guru'}</td>
+                    <td className="py-2.5 px-2 text-slate-600 truncate max-w-[100px]">{item.teacher.mapel || item.teacher.role || 'Guru'}</td>
 
                     {/* 1. Supervisi */}
                     <td className="py-2.5 px-1.5 text-center font-mono">{item.supervisi.kbm || '-'}</td>
@@ -655,7 +665,8 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -673,7 +684,7 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
                 </span>
                 <h3 className="text-lg font-black text-white">{selectedDetail.teacher.nama}</h3>
                 <p className="text-xs text-purple-200 mt-0.5">
-                  NIP: {selectedDetail.teacher.nip} • Mapel: {selectedDetail.teacher.mapel || 'Guru'} • TA {academicYear}
+                  NIP: {selectedDetail.teacher.nip} • {isTendikOrOBRole(selectedDetail.teacher) ? 'Tugas' : 'Mapel'}: {selectedDetail.teacher.mapel || selectedDetail.teacher.role || 'Guru'} • TA {academicYear}
                 </p>
               </div>
               <button
@@ -713,6 +724,36 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
                 <div className="text-right">
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Kategori Mutu</span>
                   <span className="text-lg font-black text-emerald-400">{selectedDetail.kategoriLabel}</span>
+                </div>
+              </div>
+
+              {/* Rincian Pilar 1: Supervisi */}
+              <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200/80 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-purple-900 border-b border-purple-200/60 pb-1.5">
+                  <span>
+                    {isTendikOrOBRole(selectedDetail.teacher)
+                      ? 'Rincian 1. Supervisi Kinerja & Penyelesaian Tugas:'
+                      : 'Rincian 1. Supervisi Pembelajaran & Administrasi:'}
+                  </span>
+                  <span className="font-mono font-black text-purple-800">Rata-rata: {selectedDetail.supervisi.rataRata || '-'}</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <div className="flex justify-between bg-white p-2 rounded-xl border border-purple-100">
+                    <span className="text-slate-600">
+                      {isTendikOrOBRole(selectedDetail.teacher)
+                        ? '1a. Melaksanakan Tugas dengan Baik'
+                        : '1a. KBM (Kegiatan Belajar Mengajar)'}
+                    </span>
+                    <strong className="font-mono text-purple-900">{selectedDetail.supervisi.kbm || '-'}</strong>
+                  </div>
+                  <div className="flex justify-between bg-white p-2 rounded-xl border border-purple-100">
+                    <span className="text-slate-600">
+                      {isTendikOrOBRole(selectedDetail.teacher)
+                        ? '1b. Menyelesaikan Tugas Sesuai Target'
+                        : '1b. Kelengkapan Administrasi'}
+                    </span>
+                    <strong className="font-mono text-purple-900">{selectedDetail.supervisi.administrasi || '-'}</strong>
+                  </div>
                 </div>
               </div>
 

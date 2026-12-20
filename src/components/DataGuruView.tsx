@@ -16,7 +16,9 @@ import {
   CheckCircle2,
   AlertCircle,
   Building2,
-  UserCheck
+  UserCheck,
+  Copy,
+  Check
 } from 'lucide-react';
 import { User, SchoolConfig, AppDatabase, DocumentType } from '../types';
 import { dbService } from '../db/storage';
@@ -115,6 +117,7 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
   const isAdmin = canAccessDataGuru(currentUser, config);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeGroupTab, setActiveGroupTab] = useState<'guru' | 'tendik' | 'semua'>('guru');
+  const [copiedWaNotification, setCopiedWaNotification] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTeacherId, setEditingTeacherId] = useState<string | null>(null);
@@ -246,6 +249,92 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
       obCount,
     };
   }, [tendikList, config]);
+
+  const handleCopyWaReport = () => {
+    const entries = guruList.map((g) => {
+      const key = g.id || g.nip;
+      const prog = teacherProgressMap.get(key) || dbService.calculateTeacherProgress(key);
+      const missingDocs = DOC_TYPES.filter((dt) => (prog.breakdown[dt] || 0) < 6).map(
+        (dt) => `${dt} (${prog.breakdown[dt] || 0}/6)`
+      );
+      return { teacher: g, prog, missingDocs };
+    });
+
+    const incomplete = entries
+      .filter((e) => e.prog.percentage < 100)
+      .sort((a, b) => a.prog.percentage - b.prog.percentage || a.teacher.nama.localeCompare(b.teacher.nama, 'id'));
+    const complete = entries
+      .filter((e) => e.prog.percentage >= 100)
+      .sort((a, b) => a.teacher.nama.localeCompare(b.teacher.nama, 'id'));
+
+    const schoolName = config.school_name || 'SMPIT Pondok Duta';
+    const academicYear = config.academic_year || '2026/2027';
+
+    const lines: string[] = [
+      `*REKAP KELENGKAPAN PERANGKAT PEMBELAJARAN*`,
+      `${schoolName} - TA ${academicYear}`,
+      ``,
+      `*Ringkasan (Kelompok Guru):*`,
+      `- Total Guru: ${guruStats.total} Orang`,
+      `- Rata-rata Kelengkapan: ${guruStats.avgPercentage}%`,
+      `- Tuntas 100% (36/36): ${complete.length} Guru`,
+      `- Belum Lengkap: ${incomplete.length} Guru`,
+    ];
+
+    if (incomplete.length > 0) {
+      lines.push(``);
+      lines.push(`*BELUM LENGKAP (<100%):*`);
+      incomplete.forEach((e, idx) => {
+        lines.push(
+          `${idx + 1}. ${e.teacher.nama} (${e.teacher.mapel || 'Guru'}) — ${e.prog.filledSlots}/36 (${e.prog.percentage}%)`
+        );
+        if (e.missingDocs.length > 0) {
+          lines.push(`   Kurang: ${e.missingDocs.join(', ')}`);
+        }
+      });
+    }
+
+    if (complete.length > 0) {
+      lines.push(``);
+      lines.push(`*SUDAH LENGKAP 100% (36/36):*`);
+      complete.forEach((e, idx) => {
+        lines.push(`${idx + 1}. ${e.teacher.nama} (${e.teacher.mapel || 'Guru'})`);
+      });
+    }
+
+    lines.push(``);
+    lines.push(
+      incomplete.length > 0
+        ? `_Mohon kepada Bapak/Ibu guru yang belum lengkap (100%) untuk segera melengkapi unggahan Perangkat Pembelajaran melalui Portal Guru ${schoolName}._`
+        : `_Alhamdulillah, seluruh guru telah melengkapi 100% Perangkat Pembelajaran di Portal Guru ${schoolName}._`
+    );
+
+    const text = lines.join('\n');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+
+    setCopiedWaNotification(true);
+    setTimeout(() => setCopiedWaNotification(false), 3000);
+  };
 
   const handleRestoreInitial = () => {
     setRestoreConfirmOpen(true);
@@ -521,11 +610,25 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
           />
         </div>
 
-        <div className="text-xs font-bold text-slate-500 flex items-center gap-2">
-          <span>Menampilkan:</span>
-          <span className="px-2.5 py-1 bg-white rounded-lg border border-slate-200 text-slate-800 font-extrabold">
-            {filteredPersonnel.length} Personel
-          </span>
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5">
+          <div className="text-xs font-bold text-slate-500 flex items-center gap-2">
+            <span>Menampilkan:</span>
+            <span className="px-2.5 py-1 bg-white rounded-lg border border-slate-200 text-slate-800 font-extrabold">
+              {filteredPersonnel.length} Personel
+            </span>
+          </div>
+
+          {isAdmin && guruList.length > 0 && (
+            <button
+              type="button"
+              onClick={handleCopyWaReport}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shrink-0 shadow-xs"
+              title="Salin rekap kelengkapan perangkat pembelajaran untuk dikirim via grup WhatsApp"
+            >
+              {copiedWaNotification ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedWaNotification ? 'Tersalin ke Clipboard!' : 'Salin Laporan WhatsApp'}</span>
+            </button>
+          )}
         </div>
       </div>
 

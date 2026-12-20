@@ -61,7 +61,7 @@ export interface AcademicEvent {
   status?: EventStatus;
 }
 
-export type UsulanStatus = 'Terkirim' | 'Proses' | 'Diterima' | 'Ditolak' | '';
+export type UsulanStatus = 'Terkirim' | 'Proses' | 'Diterima' | 'Ditolak' | '' | (string & {});
 export type UsulanKategori = 'Usulan Program' | 'Permintaan Sarana' | 'Masukan/Evaluasi' | 'Ide Inovasi' | string;
 
 export interface UsulanItem {
@@ -75,6 +75,8 @@ export interface UsulanItem {
   tanggal: string; // ISO String or date format
   status: UsulanStatus;
   tanggapan_admin?: string;
+  tanggapan_oleh?: string;
+  tanggapan_tanggal?: string;
 }
 
 export interface JurnalItem {
@@ -119,6 +121,10 @@ export interface SchoolConfig {
   eflayer_exemptions_json?: string;
   penilaian_spreadsheet_id?: string;
   penilaian_apps_script_url?: string;
+  piket_latitude?: string;
+  piket_longitude?: string;
+  piket_radius_meter?: number;
+  piket_location_name?: string;
 }
 
 export type JenisKetidakhadiran = 'Sakit' | 'Izin' | 'Cuti' | 'Dinas Luar' | 'Lainnya';
@@ -164,6 +170,23 @@ export interface NilaiRataMuridRecord {
   updated_by?: string;
 }
 
+export interface PiketItem {
+  id: string;
+  rowIndex?: number;
+  nip: string;
+  nama: string;
+  mapel?: string;
+  hari: string; // e.g. Senin, Selasa
+  tanggal: string; // YYYY-MM-DD
+  jam_kehadiran: string; // HH:mm:ss
+  latitude?: number | string;
+  longitude?: number | string;
+  jarak_meter?: number;
+  akurasi_gps?: number;
+  sumber_waktu?: string;
+  created_at?: string;
+}
+
 export interface AppDatabase {
   config: SchoolConfig;
   users: User[];
@@ -172,6 +195,7 @@ export interface AppDatabase {
   usulanList: UsulanItem[];
   jurnalList: JurnalItem[];
   ketidakhadiranList: KetidakhadiranItem[];
+  piketList: PiketItem[];
   lastUpdated: string;
   lastSyncTime?: string;
   syncStatus?: 'connected' | 'syncing' | 'error' | 'idle';

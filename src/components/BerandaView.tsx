@@ -19,7 +19,10 @@ import {
   GraduationCap,
   Vote,
   ExternalLink,
-  Share2
+  Share2,
+  Boxes,
+  ClipboardList,
+  MapPin
 } from 'lucide-react';
 import { User, AcademicEvent, SchoolConfig, AppDatabase } from '../types';
 import { NavItem } from './Sidebar';
@@ -32,7 +35,10 @@ interface BerandaViewProps {
   events: AcademicEvent[];
   db: AppDatabase;
   onNavigate: (tab: NavItem) => void;
+  onOpenEflayer?: () => void;
+  onOpenPerangkat?: () => void;
   onOpenPerizinan?: () => void;
+  onOpenPiket?: () => void;
   onOpenUploadModal?: () => void;
 }
 
@@ -42,7 +48,10 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
   events,
   db,
   onNavigate,
+  onOpenEflayer,
+  onOpenPerangkat,
   onOpenPerizinan,
+  onOpenPiket,
 }) => {
   const [eventFilterMode, setEventFilterMode] = useState<'h30' | 'all'>('h30');
 
@@ -194,9 +203,20 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
             {/* Action Buttons */}
             <div className="flex flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5 pt-1">
               <button
-                onClick={() => onNavigate('eflayer')}
+                onClick={() => {
+                  if (onOpenEflayer) {
+                    onOpenEflayer();
+                  } else {
+                    try {
+                      localStorage.setItem('portal_guru_eflayer_subtab', 'form');
+                    } catch {
+                      // Ignore storage errors
+                    }
+                    onNavigate('eflayer');
+                  }
+                }}
                 className="px-4 py-2.5 rounded-xl bg-white text-blue-950 hover:bg-sky-50 font-bold text-xs lg:text-sm shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 min-h-[44px] whitespace-nowrap"
-                title="Buka Menu Update Eflayer"
+                title="Langsung ke Formulir Update Eflayer"
               >
                 <Share2 className="w-4 h-4 text-fuchsia-600 shrink-0" />
                 <span>Eflayer</span>
@@ -212,9 +232,15 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
                 </button>
               ) : (
                 <button
-                  onClick={() => onNavigate('perangkat')}
+                  onClick={() => {
+                    if (onOpenPerangkat) {
+                      onOpenPerangkat();
+                    } else {
+                      onNavigate('perangkat');
+                    }
+                  }}
                   className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer whitespace-nowrap"
-                  title="Buka Menu Perangkat Pembelajaran"
+                  title="Langsung ke Bagian Upload Perangkat Pembelajaran"
                 >
                   <FileCheck2 className="w-4 h-4 text-sky-300 shrink-0" />
                   <span>Perangkat</span>
@@ -235,10 +261,30 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
                   }
                 }}
                 className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer whitespace-nowrap"
-                title="Buka Menu Ajukan Izin / Sakit"
+                title="Langsung ke Formulir Ajukan Izin / Sakit"
               >
                 <CalendarX className="w-4 h-4 text-rose-300 shrink-0" />
                 <span>Perizinan</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  if (onOpenPiket) {
+                    onOpenPiket();
+                  } else {
+                    try {
+                      localStorage.setItem('portal_guru_piket_subtab', 'kehadiran');
+                    } catch {
+                      // Ignore storage errors
+                    }
+                    onNavigate('piket');
+                  }
+                }}
+                className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-emerald-300/35 transition-all flex items-center justify-center gap-2 text-center active:scale-95 min-h-[44px] cursor-pointer whitespace-nowrap"
+                title="Langsung ke Absensi Kehadiran Piket"
+              >
+                <MapPin className="w-4 h-4 text-emerald-300 shrink-0" />
+                <span>Piket</span>
               </button>
 
               <a
@@ -262,6 +308,42 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
               >
                 <Vote className="w-4 h-4 text-amber-300 shrink-0" />
                 <span>Voting</span>
+                <ExternalLink className="w-3.5 h-3.5 text-white/70 shrink-0" />
+              </a>
+
+              <a
+                href="http://inventaris.smpitpondokduta.sch.id/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Buka Sistem Inventaris SMPIT Pondok Duta (SIMINSA)"
+                className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-1.5 sm:gap-2 text-center active:scale-95 min-h-[44px] whitespace-nowrap"
+              >
+                <Boxes className="w-4 h-4 text-cyan-300 shrink-0" />
+                <span>SIMINSA</span>
+                <ExternalLink className="w-3.5 h-3.5 text-white/70 shrink-0" />
+              </a>
+
+              <a
+                href="http://pengajuan.smpitpondokduta.sch.id/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Buka Sistem Pengajuan Online Sekolah (SIPOSE)"
+                className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-1.5 sm:gap-2 text-center active:scale-95 min-h-[44px] whitespace-nowrap"
+              >
+                <ClipboardList className="w-4 h-4 text-violet-300 shrink-0" />
+                <span>SIPOSE</span>
+                <ExternalLink className="w-3.5 h-3.5 text-white/70 shrink-0" />
+              </a>
+
+              <a
+                href="http://rapor.smpitpondokduta.sch.id/"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Buka Portal E-Rapor SMPIT Pondok Duta (RAPOR)"
+                className="px-3.5 sm:px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs lg:text-sm backdrop-blur-xs border border-white/20 transition-all flex items-center justify-center gap-1.5 sm:gap-2 text-center active:scale-95 min-h-[44px] whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-orange-300 shrink-0" />
+                <span>RAPOR</span>
                 <ExternalLink className="w-3.5 h-3.5 text-white/70 shrink-0" />
               </a>
             </div>
@@ -314,10 +396,10 @@ export const BerandaView: React.FC<BerandaViewProps> = ({
                 <div className="space-y-1.5 pt-0.5 text-slate-300 text-xs">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-slate-300">Hak Akses Portal:</span>
-                    <span className="font-bold text-emerald-400">Aktif (6 Menu)</span>
+                    <span className="font-bold text-emerald-400">Aktif (7 Menu)</span>
                   </div>
                   <p className="text-[10.5px] text-slate-300/80 leading-relaxed">
-                    Beranda, Kalender Pendidikan, Suara Guru, Update Eflayer, Ketidakhadiran, &amp; Penilaian Kinerja.
+                    Beranda, Kalender Pendidikan, Suara Guru, Update Eflayer, Ketidakhadiran, Piket Penyambutan, &amp; Penilaian Kinerja.
                   </p>
                 </div>
               )}

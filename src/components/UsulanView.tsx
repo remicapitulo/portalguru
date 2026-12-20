@@ -5,7 +5,6 @@ import {
   Filter,
   Trash2,
   Calendar,
-  MessageSquare,
   Clock,
   CheckCircle2,
   XCircle,
@@ -14,10 +13,11 @@ import {
   ChevronRight,
   Plus,
   X,
-  AlertTriangle
+  AlertTriangle,
+  Lock
 } from 'lucide-react';
 import { UsulanItem, User, UsulanStatus, UsulanKategori } from '../types';
-import { dbService } from '../db/storage';
+import { dbService, isUsulanDeleteLocked } from '../db/storage';
 import { spreadsheetService } from '../db/spreadsheetService';
 import { isAdminOrKepsek } from '../utils/roles';
 
@@ -25,6 +25,152 @@ interface UsulanViewProps {
   currentUser: User | null;
   usulanList: UsulanItem[];
 }
+
+const WIB_TIMEZONE = 'Asia/Jakarta';
+
+type StatusTone = 'emerald' | 'amber' | 'rose' | 'sky' | 'slate';
+
+const TANGGAPAN_TONE_STYLES: Record<
+  StatusTone,
+  { box: string; label: string; body: string; meta: string }
+> = {
+  emerald: {
+    box: 'bg-emerald-50/60 border-emerald-200/80',
+    label: 'text-emerald-700',
+    body: 'text-emerald-800',
+    meta: 'text-emerald-600/80',
+  },
+  amber: {
+    box: 'bg-amber-50/60 border-amber-200/80',
+    label: 'text-amber-700',
+    body: 'text-amber-900',
+    meta: 'text-amber-700/75',
+  },
+  rose: {
+    box: 'bg-rose-50/60 border-rose-200/80',
+    label: 'text-rose-700',
+    body: 'text-rose-900',
+    meta: 'text-rose-600/80',
+  },
+  sky: {
+    box: 'bg-sky-50/60 border-sky-200/80',
+    label: 'text-sky-700',
+    body: 'text-sky-900',
+    meta: 'text-sky-600/80',
+  },
+  slate: {
+    box: 'bg-slate-50 border-slate-200/80',
+    label: 'text-slate-700',
+    body: 'text-slate-800',
+    meta: 'text-slate-500',
+  },
+};
+
+interface ParsedUsulanDate {
+  date: Date;
+  hasTime: boolean;
+}
+
+const parseUsulanDate = (raw?: string | null): ParsedUsulanDate | null => {
+  const val = String(raw ?? '').trim();
+  if (!val || val === '0' || val === '-') return null;
+
+  const ymdOnly = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(val);
+  if (ymdOnly) {
+    const [, y, m, d] = ymdOnly;
+    const date = new Date(`${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}T00:00:00+07:00`);
+    return !isNaN(date.getTime()) && date.getUTCFullYear() >= 1970 ? { date, hasTime: false } : null;
+  }
+
+  const ymdTime =
+    /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*WIB)?$/i.exec(val);
+  if (ymdTime) {
+    const [, y, m, d, hh, mm, ss = '00'] = ymdTime;
+    const date = new Date(
+      `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}T${hh.padStart(2, '0')}:${mm}:${ss}+07:00`
+    );
+    return !isNaN(date.getTime()) && date.getUTCFullYear() >= 1970 ? { date, hasTime: true } : null;
+  }
+
+  const dmy =
+    /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[\s,]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?(?:\s*WIB)?)?$/i.exec(
+      val
+    );
+  if (dmy) {
+    const [, d, m, y, hh, mm, ss = '00'] = dmy;
+    const hasTime = Boolean(hh && mm);
+    const timePart = hasTime ? `${hh.padStart(2, '0')}:${mm}:${ss}` : '00:00:00';
+    const date = new Date(`${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}T${timePart}+07:00`);
+    return !isNaN(date.getTime()) && date.getUTCFullYear() >= 1970 ? { date, hasTime } : null;
+  }
+
+  if (/^\d+$/.test(val)) return null;
+
+  const parsed = new Date(val);
+  if (isNaN(parsed.getTime()) || parsed.getUTCFullYear() < 1970) return null;
+
+  return { date: parsed, hasTime: /\d{1,2}:\d{2}/.test(val) };
+};
+
+const isBlankSheetEpochDate = (val: string): boolean => {
+  if (!val || /^\d+$/.test(val)) return val === '0';
+  const ts = Date.parse(val);
+  return !isNaN(ts) && new Date(ts).getUTCFullYear() < 1970;
+};
+
+const getWibMonthYear = (raw?: string | null): { month: number; year: number } | null => {
+  const parsed = parseUsulanDate(raw);
+  if (!parsed) return null;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: WIB_TIMEZONE,
+    year: 'numeric',
+    month: 'numeric',
+  }).formatToParts(parsed.date);
+  const year = Number(parts.find((p) => p.type === 'year')?.value);
+  const month = Number(parts.find((p) => p.type === 'month')?.value) - 1;
+  if (isNaN(year) || isNaN(month)) return null;
+  return { month, year };
+};
+
+const formatWibDate = (date: Date): string =>
+  date.toLocaleDateString('id-ID', {
+    timeZone: WIB_TIMEZONE,
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+
+const formatWibTime = (date: Date): string => {
+  const formatted = date
+    .toLocaleTimeString('id-ID', {
+      timeZone: WIB_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+    .replace(/\./g, ':');
+  return `${formatted.startsWith('24:') ? `00:${formatted.slice(3)}` : formatted} WIB`;
+};
+
+const formatUsulanDateTime = (raw?: string | null): { dateStr: string; timeStr: string } => {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || isBlankSheetEpochDate(trimmed)) return { dateStr: '-', timeStr: '' };
+  const parsed = parseUsulanDate(trimmed);
+  if (!parsed) return { dateStr: trimmed, timeStr: '' };
+  return {
+    dateStr: formatWibDate(parsed.date),
+    timeStr: parsed.hasTime ? formatWibTime(parsed.date) : '',
+  };
+};
+
+const formatTanggapanDateTime = (raw?: string | null): string => {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || trimmed === '-' || isBlankSheetEpochDate(trimmed)) return '';
+  const parsed = parseUsulanDate(trimmed);
+  if (!parsed) return trimmed;
+  const datePart = formatWibDate(parsed.date);
+  return parsed.hasTime ? `${datePart}, ${formatWibTime(parsed.date)}` : datePart;
+};
 
 export const UsulanView: React.FC<UsulanViewProps> = ({
   currentUser,
@@ -38,17 +184,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
   const [kategori, setKategori] = useState<UsulanKategori>('Usulan Program');
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccessMessage, setSubmitSuccessMessage] = useState<string | null>(null);
+  const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(null);
 
   // Filter states
   const [filterBulan, setFilterBulan] = useState<string>('all');
   const [filterTahun, setFilterTahun] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
-
-  // Admin response modal state
-  const [responseModalOpen, setResponseModalOpen] = useState(false);
-  const [selectedUsulan, setSelectedUsulan] = useState<UsulanItem | null>(null);
-  const [newStatus, setNewStatus] = useState<UsulanStatus>('Proses');
-  const [adminNote, setAdminNote] = useState('');
 
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<UsulanItem | null>(null);
@@ -63,34 +204,58 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
       Array.from(
         new Set(
           usulanList
-            .map((u) => {
-              const d = new Date(u.tanggal);
-              return isNaN(d.getTime()) ? null : d.getFullYear();
-            })
-            .filter(Boolean) as number[]
+            .map((u) => getWibMonthYear(u.tanggal)?.year ?? null)
+            .filter((y): y is number => y !== null)
         )
       ).sort((a, b) => b - a),
+    [usulanList]
+  );
+
+  // Ringkasan & opsi filter status dinamis mengikuti isi aktual kolom Status di spreadsheet
+  const statusSummary = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const u of usulanList) {
+      const label = String(u.status || '').trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { label, count: 1 });
+      }
+    }
+    return Array.from(counts.values()).sort((a, b) =>
+      a.label.localeCompare(b.label, 'id', { sensitivity: 'base' })
+    );
+  }, [usulanList]);
+
+  const hasEmptyStatus = useMemo(
+    () => usulanList.some((u) => String(u.status || '').trim() === ''),
     [usulanList]
   );
 
   // Apply filters & sort newest first (oldest at the bottom)
   const filteredList = useMemo(() => {
     const filtered = usulanList.filter((item) => {
-      if (!item.tanggal) return true;
-      const d = new Date(item.tanggal);
-
-      const matchBulan = filterBulan === 'all' || d.getMonth() === parseInt(filterBulan, 10);
-      const matchTahun = filterTahun === 'all' || d.getFullYear() === parseInt(filterTahun, 10);
-      const matchStatus = filterStatus === 'all' || item.status.toLowerCase() === filterStatus.toLowerCase();
+      const my = item.tanggal ? getWibMonthYear(item.tanggal) : null;
+      const matchBulan =
+        filterBulan === 'all' || (my !== null && my.month === parseInt(filterBulan, 10));
+      const matchTahun =
+        filterTahun === 'all' || (my !== null && my.year === parseInt(filterTahun, 10));
+      const itemStatus = String(item.status || '').trim();
+      const matchStatus =
+        filterStatus === 'all' ||
+        (filterStatus === '__empty__'
+          ? itemStatus === ''
+          : itemStatus.toLowerCase() === filterStatus.toLowerCase());
 
       return matchBulan && matchTahun && matchStatus;
     });
 
     return [...filtered].sort((a, b) => {
-      const timeA = a.tanggal ? new Date(a.tanggal).getTime() : 0;
-      const timeB = b.tanggal ? new Date(b.tanggal).getTime() : 0;
-      const validA = isNaN(timeA) ? 0 : timeA;
-      const validB = isNaN(timeB) ? 0 : timeB;
+      const validA = parseUsulanDate(a.tanggal)?.date.getTime() ?? 0;
+      const validB = parseUsulanDate(b.tanggal)?.date.getTime() ?? 0;
 
       if (validB !== validA) {
         return validB - validA;
@@ -121,9 +286,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
       isi: isiUsulan.trim(),
     });
 
-    // Send to Google Spreadsheet in background
+    // Send to Google Spreadsheet (only columns A-E) then read back actual row & column F status
     try {
-      await spreadsheetService.addUsulanToSpreadsheet(currentUser.nip, isiUsulan.trim());
+      const res = await spreadsheetService.addUsulanToSpreadsheet(currentUser.nip, isiUsulan.trim());
+      if (res?.success) {
+        await spreadsheetService.syncUsulan({ force: true });
+      }
     } catch (err) {
       console.warn('Sync to spreadsheet failed:', err);
     }
@@ -140,59 +308,138 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
     if (!deleteTarget) return;
     const item = deleteTarget;
     setDeleteTarget(null);
+    setDeleteErrorMessage(null);
 
-    dbService.deleteUsulan(item.id);
+    if (isUsulanDeleteLocked(item.status)) {
+      setDeleteErrorMessage(`Usulan dengan status "${item.status}" tidak dapat dihapus.`);
+      setTimeout(() => setDeleteErrorMessage(null), 5000);
+      return;
+    }
+
     if (item.rowIndex && currentUser) {
       try {
-        await spreadsheetService.deleteUsulanFromSpreadsheet(item.rowIndex, currentUser.nip);
+        const res = await spreadsheetService.deleteUsulanFromSpreadsheet(item.rowIndex, currentUser.nip);
+        if (res && res.success === false && (res.locked || /tidak dapat dihapus/i.test(res.message || ''))) {
+          setDeleteErrorMessage(res.message || 'Usulan dengan status tersebut tidak dapat dihapus.');
+          setTimeout(() => setDeleteErrorMessage(null), 5000);
+          await spreadsheetService.syncUsulan({ force: true });
+          return;
+        }
       } catch (err) {
         console.warn('Delete on spreadsheet failed:', err);
       }
     }
+
+    dbService.deleteUsulan(item.id);
   };
 
-  const handleOpenResponse = (item: UsulanItem) => {
-    setSelectedUsulan(item);
-    setNewStatus(item.status);
-    setAdminNote(item.tanggapan_admin || '');
-    setResponseModalOpen(true);
-  };
-
-  const handleSaveResponse = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedUsulan) return;
-
-    dbService.updateUsulanStatus(selectedUsulan.id, newStatus, adminNote.trim());
-    setResponseModalOpen(false);
+  const getStatusStyle = (status: string) => {
+    const s = status.toLowerCase();
+    if (
+      s.includes('ditolak') ||
+      s.includes('tidak disetujui') ||
+      s.includes('belum disetujui') ||
+      s.includes('belum diterima') ||
+      s.includes('batal') ||
+      s.includes('gagal') ||
+      s.includes('rejected')
+    ) {
+      return {
+        tone: 'rose' as const,
+        className: 'bg-rose-50 text-rose-700 border-rose-200',
+      };
+    }
+    if (
+      s.includes('belum') ||
+      s.includes('proses') ||
+      s.includes('menunggu') ||
+      s.includes('pending') ||
+      s.includes('tinjau') ||
+      s.includes('review') ||
+      s.includes('antre')
+    ) {
+      return {
+        tone: 'amber' as const,
+        className: 'bg-amber-50 text-amber-700 border-amber-200',
+      };
+    }
+    if (
+      s.includes('diterima') ||
+      s.includes('disetujui') ||
+      s.includes('selesai') ||
+      s.includes('realisasi') ||
+      s.includes('tuntas') ||
+      s.includes('approved')
+    ) {
+      return {
+        tone: 'emerald' as const,
+        className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      };
+    }
+    if (
+      s.includes('terkirim') ||
+      s.includes('masuk') ||
+      s.includes('tercatat') ||
+      s.includes('baru')
+    ) {
+      return {
+        tone: 'sky' as const,
+        className: 'bg-sky-50 text-sky-700 border-sky-200',
+      };
+    }
+    return {
+      tone: 'slate' as const,
+      className: 'bg-slate-100 text-slate-700 border-slate-200',
+    };
   };
 
   const getStatusBadge = (status: UsulanStatus) => {
-    switch (status) {
-      case 'Diterima':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" /> Diterima
-          </span>
-        );
-      case 'Proses':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">
-            <Clock className="w-3 h-3 text-amber-600 shrink-0" /> Sedang Diproses
-          </span>
-        );
-      case 'Ditolak':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
-            <XCircle className="w-3 h-3 text-rose-600 shrink-0" /> Belum Disetujui
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap">
-            <Send className="w-3 h-3 text-sky-600 shrink-0" /> Terkirim
-          </span>
-        );
+    const label = String(status || '').trim();
+    if (!label) {
+      return <span className="text-[11px] font-medium text-slate-400">-</span>;
     }
+
+    const { tone, className } = getStatusStyle(label);
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${className}`}
+      >
+        {tone === 'emerald' && <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />}
+        {tone === 'amber' && <Clock className="w-3 h-3 text-amber-600 shrink-0" />}
+        {tone === 'rose' && <XCircle className="w-3 h-3 text-rose-600 shrink-0" />}
+        {tone === 'sky' && <Send className="w-3 h-3 text-sky-600 shrink-0" />}
+        <span>{label}</span>
+      </span>
+    );
+  };
+
+  const renderTanggapanBox = (item: UsulanItem) => {
+    const body = String(item.tanggapan_admin || '').trim();
+    if (!body) return null;
+
+    const statusLabel = String(item.status || '').trim();
+    const { tone } = getStatusStyle(statusLabel);
+    const toneStyle = TANGGAPAN_TONE_STYLES[tone];
+    const heading = statusLabel ? `Tanggapan ${statusLabel}:` : 'Tanggapan:';
+
+    const oleh = String(item.tanggapan_oleh || '').trim();
+    const tanggapanTime = formatTanggapanDateTime(item.tanggapan_tanggal);
+    const metaParts: string[] = [];
+    if (oleh) metaParts.push(`Oleh: ${oleh}`);
+    if (tanggapanTime) metaParts.push(tanggapanTime);
+
+    return (
+      <div className={`rounded-xl border px-3.5 py-2.5 ${toneStyle.box}`}>
+        <p className={`text-[11px] leading-relaxed whitespace-pre-line ${toneStyle.body}`}>
+          <span className={`font-bold ${toneStyle.label}`}>{heading}</span> {body}
+        </p>
+        {metaParts.length > 0 && (
+          <p className={`mt-1 text-[10px] leading-snug tabular-nums ${toneStyle.meta}`}>
+            {metaParts.join(' · ')}
+          </p>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -243,6 +490,22 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
         </div>
       )}
 
+      {deleteErrorMessage && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{deleteErrorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeleteErrorMessage(null)}
+            className="p-1 rounded-lg hover:bg-rose-100 text-rose-700"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Full-width List Section */}
       <div className="bg-white p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xs space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -255,15 +518,19 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
             </p>
           </div>
 
-          {/* Quick Status Summary */}
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
-              {usulanList.filter((u) => u.status === 'Diterima').length} Diterima
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">
-              {usulanList.filter((u) => u.status === 'Proses').length} Proses
-            </span>
-          </div>
+          {/* Quick Status Summary (mengikuti status aktual dari kolom Status database) */}
+          {statusSummary.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+              {statusSummary.map(({ label, count }) => (
+                <span
+                  key={label.toLowerCase()}
+                  className={`px-2.5 py-1 rounded-lg border ${getStatusStyle(label).className}`}
+                >
+                  {count} {label}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Filter Row */}
@@ -323,10 +590,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
             className="bg-white px-2.5 py-1.5 rounded-xl border border-slate-200 font-medium text-slate-700 outline-none"
           >
             <option value="all">Semua Status</option>
-            <option value="Terkirim">Terkirim</option>
-            <option value="Proses">Sedang Diproses</option>
-            <option value="Diterima">Diterima</option>
-            <option value="Ditolak">Belum Disetujui</option>
+            {statusSummary.map(({ label }) => (
+              <option key={label.toLowerCase()} value={label}>
+                {label}
+              </option>
+            ))}
+            {hasEmptyStatus && <option value="__empty__">Belum Ada Status</option>}
           </select>
         </div>
 
@@ -346,25 +615,21 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-600">
                     <th className="py-3 px-3.5 w-12 text-center">No</th>
-                    <th className="py-3 px-3.5 w-32 whitespace-nowrap">Tanggal</th>
+                    <th className="py-3 px-3.5 w-36 whitespace-nowrap">Tanggal</th>
                     <th className="py-3 px-3.5 w-52">Pengusul</th>
                     <th className="py-3 px-3.5">Aspirasi &amp; Tanggapan Manajemen</th>
                     <th className="py-3 px-3.5 w-36 whitespace-nowrap">Status</th>
-                    <th className="py-3 px-3.5 w-36 text-right whitespace-nowrap">Aksi</th>
+                    <th className="py-3 px-3.5 w-20 text-right whitespace-nowrap">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {currentItems.map((item, idx) => {
-                    const dateStr = item.tanggal
-                      ? new Date(item.tanggal).toLocaleDateString('id-ID', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: 'numeric',
-                        })
-                      : '-';
+                    const { dateStr, timeStr } = formatUsulanDateTime(item.tanggal);
 
                     const isOwner = currentUser && currentUser.nip === item.nip;
-                    const canDelete = isOwner || isAdmin;
+                    const hasDeleteRole = isOwner || isAdmin;
+                    const isDeleteLocked = isUsulanDeleteLocked(item.status);
+                    const canDelete = hasDeleteRole && !isDeleteLocked;
 
                     return (
                       <tr
@@ -379,13 +644,18 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                             <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                             <span>{dateStr}</span>
                           </div>
+                          {timeStr && (
+                            <div className="pl-5 text-[10.5px] text-slate-400 font-medium tabular-nums mt-0.5">
+                              {timeStr}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-3.5">
                           <p className="font-bold text-slate-900 leading-snug">{item.nama}</p>
                           <p className="text-[11px] text-slate-500 mt-0.5">{item.mapel}</p>
                           <p className="text-[10px] text-slate-400 font-mono mt-0.5">NIK: {item.nip}</p>
                         </td>
-                        <td className="py-3.5 px-3.5 space-y-2">
+                        <td className="py-3.5 px-3.5 space-y-2.5">
                           {item.kategori && (
                             <span className="inline-block px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[10px]">
                               {item.kategori}
@@ -394,35 +664,14 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                           <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-line">
                             {item.isi}
                           </p>
-                          {item.tanggapan_admin && (
-                            <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-100 text-blue-900 flex items-start gap-2">
-                              <MessageSquare className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
-                              <div className="text-[11px] leading-relaxed">
-                                <span className="font-bold text-blue-700 uppercase tracking-wide mr-1">
-                                  Tanggapan:
-                                </span>
-                                {item.tanggapan_admin}
-                              </div>
-                            </div>
-                          )}
+                          {renderTanggapanBox(item)}
                         </td>
                         <td className="py-3.5 px-3.5 whitespace-nowrap">
                           {getStatusBadge(item.status)}
                         </td>
                         <td className="py-3.5 px-3.5 whitespace-nowrap text-right">
                           <div className="inline-flex items-center justify-end gap-1.5">
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenResponse(item)}
-                                className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold text-[11px] transition inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <MessageSquare className="w-3 h-3" />
-                                <span>Tindak Lanjuti</span>
-                              </button>
-                            )}
-
-                            {canDelete && (
+                            {canDelete ? (
                               <button
                                 type="button"
                                 onClick={() => setDeleteTarget(item)}
@@ -431,6 +680,16 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
+                            ) : hasDeleteRole && isDeleteLocked ? (
+                              <span
+                                className="inline-flex items-center justify-center p-1.5 rounded-lg text-slate-300 cursor-not-allowed"
+                                title={`Usulan dengan status "${String(item.status).trim()}" tidak dapat dihapus`}
+                                aria-label={`Usulan dengan status ${String(item.status).trim()} tidak dapat dihapus`}
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                              </span>
+                            ) : (
+                              <span className="text-slate-300">-</span>
                             )}
                           </div>
                         </td>
@@ -444,16 +703,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
             {/* MOBILE VIEW: Card Layout (below md) */}
             <div className="md:hidden space-y-3.5">
               {currentItems.map((item) => {
-                const dateStr = item.tanggal
-                  ? new Date(item.tanggal).toLocaleDateString('id-ID', {
-                      day: 'numeric',
-                      month: 'short',
-                      year: 'numeric',
-                    })
-                  : '-';
+                const { dateStr, timeStr } = formatUsulanDateTime(item.tanggal);
 
                 const isOwner = currentUser && currentUser.nip === item.nip;
-                const canDelete = isOwner || isAdmin;
+                const hasDeleteRole = isOwner || isAdmin;
+                const isDeleteLocked = isUsulanDeleteLocked(item.status);
+                const canDelete = hasDeleteRole && !isDeleteLocked;
 
                 return (
                   <div
@@ -472,9 +727,10 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-400">
-                          <span className="flex items-center gap-1">
-                            <Calendar className="w-3 h-3 text-slate-400" />
+                          <span className="flex items-center gap-1 tabular-nums">
+                            <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
                             {dateStr}
+                            {timeStr ? ` · ${timeStr}` : ''}
                           </span>
                           {item.kategori && (
                             <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-semibold">
@@ -495,35 +751,14 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                     </p>
 
                     {/* Admin Response Note */}
-                    {item.tanggapan_admin && (
-                      <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-100 text-xs text-blue-900 flex items-start gap-2">
-                        <MessageSquare className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
-                        <div>
-                          <span className="font-bold block text-[11px] text-blue-700 uppercase tracking-wide">
-                            Tanggapan Manajemen:
-                          </span>
-                          <p className="text-[11px] mt-0.5 leading-relaxed">{item.tanggapan_admin}</p>
-                        </div>
-                      </div>
-                    )}
+                    {renderTanggapanBox(item)}
 
                     {/* Footer Actions */}
                     <div className="pt-2 flex items-center justify-between text-[11px] text-slate-400 border-t border-slate-100">
                       <span>NIK: {item.nip}</span>
 
                       <div className="flex items-center gap-2">
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenResponse(item)}
-                            className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold transition flex items-center gap-1"
-                          >
-                            <MessageSquare className="w-3 h-3" />
-                            <span>Tindak Lanjuti</span>
-                          </button>
-                        )}
-
-                        {canDelete && (
+                        {canDelete ? (
                           <button
                             type="button"
                             onClick={() => setDeleteTarget(item)}
@@ -532,7 +767,15 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
+                        ) : hasDeleteRole && isDeleteLocked ? (
+                          <span
+                            className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-400"
+                            title={`Usulan dengan status "${String(item.status).trim()}" tidak dapat dihapus`}
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Terkunci</span>
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                   </div>
@@ -668,80 +911,6 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       <span>Kirimkan Aspirasi</span>
                     </>
                   )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ADMIN RESPONSE MODAL */}
-      {responseModalOpen && selectedUsulan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-100 p-6 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="font-black text-slate-900 text-sm">
-                Tindak Lanjuti Usulan Guru
-              </h3>
-              <button
-                type="button"
-                onClick={() => setResponseModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 bg-slate-50 rounded-xl text-xs text-slate-600">
-              <p className="font-bold text-slate-800">{selectedUsulan.nama}</p>
-              <p className="mt-1 line-clamp-3 text-slate-600 italic">
-                &ldquo;{selectedUsulan.isi}&rdquo;
-              </p>
-            </div>
-
-            <form onSubmit={handleSaveResponse} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Status Usulan
-                </label>
-                <select
-                  value={newStatus}
-                  onChange={(e) => setNewStatus(e.target.value as UsulanStatus)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold outline-none"
-                >
-                  <option value="Terkirim">Terkirim</option>
-                  <option value="Proses">Sedang Diproses</option>
-                  <option value="Diterima">Diterima &amp; Disetujui</option>
-                  <option value="Ditolak">Belum Dapat Disetujui</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Catatan / Tanggapan dari Manajemen
-                </label>
-                <textarea
-                  value={adminNote}
-                  onChange={(e) => setAdminNote(e.target.value)}
-                  placeholder="Contoh: Disetujui, pengadaan barang dialokasikan pada anggaran pekan ini..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs outline-none h-24 resize-none"
-                  required
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setResponseModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold shadow-xs hover:shadow"
-                >
-                  Simpan Tanggapan
                 </button>
               </div>
             </form>

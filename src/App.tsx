@@ -19,6 +19,7 @@ import { UpdateEflyerView } from './components/UpdateEflyerView';
 import { PenilaianView } from './components/PenilaianView';
 import { RekomendasiView } from './components/RekomendasiView';
 import { KetidakhadiranView } from './components/KetidakhadiranView';
+import { PiketView } from './components/PiketView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { isAdminOrKepsek, isTendikOrOBRole, canAccessDataGuru, canAccessRekomendasi } from './utils/roles';
 
@@ -30,6 +31,7 @@ const VALID_TABS: ReadonlyArray<NavItem | 'report-print'> = [
   'nilai-murid',
   'eflayer',
   'ketidakhadiran',
+  'piket',
   'penilaian',
   'rekomendasi',
   'data-guru',
@@ -93,6 +95,15 @@ export default function App() {
   const [developerModalOpen, setDeveloperModalOpen] = useState(false);
   const [ketidakhadiranTabRequest, setKetidakhadiranTabRequest] = useState<{
     tab: 'daftar' | 'kalender' | 'form' | 'rekap' | 'spreadsheet';
+    nonce: number;
+  } | null>(null);
+  const [eflayerTabRequest, setEflayerTabRequest] = useState<{
+    tab: 'form' | 'progress' | 'exemptions';
+    nonce: number;
+  } | null>(null);
+  const [perangkatFocusNonce, setPerangkatFocusNonce] = useState<number>(0);
+  const [piketTabRequest, setPiketTabRequest] = useState<{
+    tab: 'kehadiran' | 'laporan';
     nonce: number;
   } | null>(null);
 
@@ -207,6 +218,9 @@ export default function App() {
         currentTab={effectiveTab === 'report-print' ? 'data-guru' : effectiveTab}
         onSelectTab={(tab) => {
           setKetidakhadiranTabRequest(null);
+          setEflayerTabRequest(null);
+          setPerangkatFocusNonce(0);
+          setPiketTabRequest(null);
           if (!hasDataGuruAccess && tab === 'data-guru') {
             setCurrentTab('beranda');
           } else if (!hasRekomendasiAccess && tab === 'rekomendasi') {
@@ -265,6 +279,9 @@ export default function App() {
               db={db}
               onNavigate={(tab) => {
                 setKetidakhadiranTabRequest(null);
+                setEflayerTabRequest(null);
+                setPerangkatFocusNonce(0);
+                setPiketTabRequest(null);
                 if (!hasDataGuruAccess && tab === 'data-guru') {
                   setCurrentTab('beranda');
                 } else if (!hasRekomendasiAccess && tab === 'rekomendasi') {
@@ -276,6 +293,26 @@ export default function App() {
                 } else {
                   setCurrentTab(tab);
                 }
+              }}
+              onOpenEflayer={() => {
+                try {
+                  localStorage.setItem('portal_guru_eflayer_subtab', 'form');
+                } catch {
+                  // Ignore storage errors
+                }
+                setEflayerTabRequest((prev) => ({
+                  tab: 'form',
+                  nonce: (prev?.nonce ?? 0) + 1,
+                }));
+                setCurrentTab('eflayer');
+              }}
+              onOpenPerangkat={() => {
+                if (isTendikOrOB) {
+                  setCurrentTab('beranda');
+                  return;
+                }
+                setPerangkatFocusNonce((prev) => prev + 1);
+                setCurrentTab('perangkat');
               }}
               onOpenPerizinan={() => {
                 try {
@@ -289,6 +326,18 @@ export default function App() {
                 }));
                 setCurrentTab('ketidakhadiran');
               }}
+              onOpenPiket={() => {
+                try {
+                  localStorage.setItem('portal_guru_piket_subtab', 'kehadiran');
+                } catch {
+                  // Ignore storage errors
+                }
+                setPiketTabRequest((prev) => ({
+                  tab: 'kehadiran',
+                  nonce: (prev?.nonce ?? 0) + 1,
+                }));
+                setCurrentTab('piket');
+              }}
             />
           )}
 
@@ -297,6 +346,7 @@ export default function App() {
               currentUser={currentUser}
               config={db.config}
               allTeachers={teachers}
+              focusUploadNonce={perangkatFocusNonce}
               onOpenReportPrint={hasDataGuruAccess ? () => setCurrentTab('report-print') : undefined}
             />
           )}
@@ -333,6 +383,7 @@ export default function App() {
               currentUser={currentUser}
               db={db}
               config={db.config}
+              requestedTab={eflayerTabRequest}
               onOpenEflyerSettings={isAdmin ? () => {
                 setDbManagerSection('eflayer');
                 setCurrentTab('db-manager');
@@ -347,6 +398,16 @@ export default function App() {
               allTeachers={teachers}
               ketidakhadiranList={db.ketidakhadiranList || []}
               requestedTab={ketidakhadiranTabRequest}
+            />
+          )}
+
+          {currentTab === 'piket' && (
+            <PiketView
+              currentUser={currentUser}
+              config={db.config}
+              allTeachers={teachers}
+              piketList={db.piketList || []}
+              requestedTab={piketTabRequest}
             />
           )}
 

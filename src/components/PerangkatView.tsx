@@ -25,12 +25,13 @@ import { User, DocumentType, SemesterType, GradeClass, UploadRecord, SchoolConfi
 import { dbService } from '../db/storage';
 import { spreadsheetService } from '../db/spreadsheetService';
 import { penilaianService } from '../db/penilaianService';
-import { isAdminOrKepsek, isHeadmasterUser } from '../utils/roles';
+import { isAdminOrKepsek, isHeadmasterUser, isTendikOrOBRole, isStrictAdmin } from '../utils/roles';
 
 interface PerangkatViewProps {
   currentUser: User | null;
   config: SchoolConfig;
   allTeachers: User[];
+  focusUploadNonce?: number;
   onOpenReportPrint?: () => void;
 }
 
@@ -57,10 +58,19 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
   currentUser,
   config,
   allTeachers,
+  focusUploadNonce,
   onOpenReportPrint,
 }) => {
   // If user is Admin/Kepsek, they can choose which teacher to inspect/manage. If Guru, locked to their own account.
   const isAdmin = isAdminOrKepsek(currentUser, config);
+
+  useEffect(() => {
+    if (!focusUploadNonce) return;
+    const tid = window.setTimeout(() => {
+      document.getElementById('perangkat-upload-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+    return () => window.clearTimeout(tid);
+  }, [focusUploadNonce]);
 
   // Search filter for teacher selector
   const [teacherSearch, setTeacherSearch] = useState('');
@@ -71,14 +81,14 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
   // Local reactivity trigger when records are added or deleted
   const [recordsVersion, setRecordsVersion] = useState(0);
 
-  // Sort valid teachers alphabetically by name (A to Z), excluding Kepala Sekolah & Admin
+  // Sort valid teachers alphabetically by name (A to Z), excluding non-teacher accounts (Admin, Kepsek, Tendik, OB)
   const validTeachers = useMemo(() => {
     return (allTeachers || [])
       .filter((t) => {
         if (!t || !t.nama || t.nama.trim().toLowerCase() === 'guru' || !t.nip) return false;
         if (isHeadmasterUser(t, config) || penilaianService.isHeadmaster(t, config)) return false;
-        const roleLower = (t.role || '').trim().toLowerCase();
-        if (roleLower === 'admin' || roleLower === 'administrator') return false;
+        if (isStrictAdmin(t)) return false;
+        if (isTendikOrOBRole(t)) return false;
         return true;
       })
       .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' }));
@@ -510,8 +520,8 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
           <div className="absolute right-1/3 -bottom-16 w-72 h-72 bg-rose-500/10 rounded-full blur-3xl" />
         </div>
 
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
+        <div className="relative z-10 space-y-5">
+          <div className="space-y-1.5 max-w-3xl">
             <div className="flex items-center gap-2 text-xs font-semibold text-pink-300">
               <FileCheck2 className="w-4 h-4 shrink-0" />
               <span>Sistem 36 Kategori Administrasi Pembelajaran</span>
@@ -519,15 +529,15 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
               Perangkat Pembelajaran
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-              Dukungan upload langsung multi-file dengan penomoran otomatis (Contoh: MODUL1, MODUL2, dst.)
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Dukungan upload langsung multi-file dengan penomoran otomatis (Contoh: MODUL1, MODUL2, dst.) khusus pendidik mata pelajaran.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="pt-4 border-t border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             {/* UNIFIED SEARCHABLE TEACHER COMBOBOX (Menyatu: 1 trigger, dropdown dengan pencarian terintegrasi & urutan A-Z) */}
             {isAdmin ? (
-              <div className="relative" ref={teacherMenuRef}>
+              <div className="relative w-full sm:w-auto sm:min-w-[280px]" ref={teacherMenuRef}>
                 {/* Trigger Button: Tampilan tunggal yang rapi tanpa banyak kotak dialog */}
                 <button
                   type="button"
@@ -535,30 +545,32 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
                     setIsTeacherMenuOpen((prev) => !prev);
                     setTimeout(() => teacherInputRef.current?.focus(), 80);
                   }}
-                  className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl border transition text-left cursor-pointer ${
+                  className={`w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-xl border transition text-left cursor-pointer ${
                     isTeacherMenuOpen
                       ? 'bg-white/20 border-pink-300 ring-2 ring-pink-400/30 text-white'
                       : 'bg-white/10 border-white/20 hover:bg-white/20 text-white'
                   }`}
                   title="Klik untuk mencari dan memilih guru"
                 >
-                  <div className="w-8 h-8 rounded-lg bg-white/15 text-pink-200 flex items-center justify-center font-black text-xs shrink-0">
-                    {activeTeacher?.nama?.charAt(0).toUpperCase() || 'G'}
-                  </div>
-
-                  <div className="min-w-0 max-w-[170px] sm:max-w-[220px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-pink-200/80">Guru Terpilih</span>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-white/15 text-pink-200 flex items-center justify-center font-black text-xs shrink-0">
+                      {activeTeacher?.nama?.charAt(0).toUpperCase() || 'G'}
                     </div>
-                    <p className="text-xs font-bold text-white truncate leading-tight">
-                      {activeTeacher?.nama || 'Pilih Guru'}
-                    </p>
-                    <p className="text-[10px] text-slate-300 truncate leading-tight">
-                      {activeTeacher?.mapel || 'Guru'} {activeTeacher?.nip ? `• ${activeTeacher.nip}` : ''}
-                    </p>
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-pink-200/80">Guru Terpilih</span>
+                      </div>
+                      <p className="text-xs font-bold text-white truncate leading-tight">
+                        {activeTeacher?.nama || 'Pilih Guru'}
+                      </p>
+                      <p className="text-[10px] text-slate-300 truncate leading-tight">
+                        {activeTeacher?.mapel || 'Guru'} {activeTeacher?.nip ? `• ${activeTeacher.nip}` : ''}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-1 pl-1 text-pink-200 shrink-0">
+                  <div className="flex items-center gap-1 pl-2 text-pink-200 shrink-0">
                     <Search className="w-3.5 h-3.5" />
                     <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${isTeacherMenuOpen ? 'rotate-180' : ''}`} />
                   </div>
@@ -677,29 +689,30 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
             </div>
           )}
 
-          {config.drive_folder_perangkat_id && (
-            <a
-              href={`https://drive.google.com/drive/folders/${config.drive_folder_perangkat_id}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
-              title="Buka Folder Google Drive Perangkat Pembelajaran"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-pink-300 shrink-0" />
-              <span className="hidden sm:inline">Folder Drive Perangkat</span>
-              <span className="sm:hidden">Drive</span>
-            </a>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {config.drive_folder_perangkat_id && (
+              <a
+                href={`https://drive.google.com/drive/folders/${config.drive_folder_perangkat_id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                title="Buka Folder Google Drive Perangkat Pembelajaran"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-pink-300 shrink-0" />
+                <span>Folder Drive Perangkat</span>
+              </a>
+            )}
 
-          {onOpenReportPrint && (
-            <button
-              onClick={onOpenReportPrint}
-              className="px-4 py-2.5 bg-white hover:bg-pink-50 text-pink-950 rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-pink-700 shrink-0" />
-              <span>Unduh Laporan PDF</span>
-            </button>
-          )}
+            {onOpenReportPrint && (
+              <button
+                onClick={onOpenReportPrint}
+                className="px-4 py-2.5 bg-white hover:bg-pink-50 text-pink-950 rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-pink-700 shrink-0" />
+                <span>Unduh Laporan PDF</span>
+              </button>
+            )}
+          </div>
           </div>
         </div>
       </section>
@@ -806,7 +819,7 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
       )}
 
       {/* FILTER BAR */}
-      <div className="flex flex-wrap items-center gap-2 bg-slate-100/80 p-2 rounded-2xl border border-slate-200 text-xs font-semibold text-slate-600">
+      <div id="perangkat-upload-section" className="scroll-mt-20 flex flex-wrap items-center gap-2 bg-slate-100/80 p-2 rounded-2xl border border-slate-200 text-xs font-semibold text-slate-600">
         <span className="flex items-center gap-1.5 px-3 py-1 font-bold text-slate-700">
           <Filter className="w-3.5 h-3.5 text-blue-600" /> Filter:
         </span>

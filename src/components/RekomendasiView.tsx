@@ -771,24 +771,24 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
   return (
     <div className="max-w-7xl mx-auto space-y-6 animate-in fade-in duration-300">
       {/* Hero Header */}
-      <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-6 sm:p-8 shadow-xl border border-indigo-500/20 relative overflow-hidden">
+      <section className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 sm:p-7 shadow-xl border border-indigo-500/20 relative overflow-hidden">
         <div className="absolute -right-12 -top-12 w-64 h-64 rounded-full bg-amber-500/10 blur-3xl pointer-events-none" />
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 relative z-10">
-          <div className="space-y-2.5 max-w-2xl">
+        <div className="relative z-10 space-y-5">
+          <div className="space-y-2 max-w-3xl">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/30 text-amber-200 text-xs font-bold">
-                <Sparkles className="w-3.5 h-3.5" />
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/30 text-amber-200 text-xs font-bold">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 <span>Tindak Lanjut Evaluasi Dewan 5 Pakar PKG</span>
               </div>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-slate-200 text-[11px] font-bold">
-                <Lock className="w-3 h-3 text-emerald-300" />
+                <Lock className="w-3 h-3 text-emerald-300 shrink-0" />
                 <span>Khusus Admin / Kepsek / Wakasek</span>
               </div>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+            <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white">
               Rekomendasi
             </h1>
-            <p className="text-sm text-slate-300 leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
               Agregasi menyeluruh hasil penilaian 5 pakar terhadap seluruh guru untuk merumuskan program
               tindak lanjut konkret seperti seminar, workshop, pelatihan/IHT, dan coaching. Tersimpan ke sheet{' '}
               <code className="bg-white/10 px-1.5 py-0.5 rounded font-mono text-[11px] text-amber-200">
@@ -798,94 +798,100 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <select
-              value={selectedTa}
-              onChange={(e) => setSelectedTa(e.target.value)}
-              aria-label="Pilih Tahun Ajaran"
-              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
-            >
-              {yearOptions.map((ta) => (
-                <option key={ta} value={ta} className="text-slate-900">
-                  TA {ta}
+          <div className="pt-4 border-t border-white/15 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            {/* Period Selectors */}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedTa}
+                onChange={(e) => setSelectedTa(e.target.value)}
+                aria-label="Pilih Tahun Ajaran"
+                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
+              >
+                {yearOptions.map((ta) => (
+                  <option key={ta} value={ta} className="text-slate-900">
+                    TA {ta}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selectedSemester}
+                onChange={(e) => setSelectedSemester(e.target.value as 'ALL' | 'Semester 1' | 'Semester 2')}
+                aria-label="Pilih Cakupan Semester"
+                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
+              >
+                <option value="ALL" className="text-slate-900">
+                  Semua Semester
                 </option>
-              ))}
-            </select>
+                <option value="Semester 1" className="text-slate-900">
+                  Semester 1
+                </option>
+                <option value="Semester 2" className="text-slate-900">
+                  Semester 2
+                </option>
+              </select>
+            </div>
 
-            <select
-              value={selectedSemester}
-              onChange={(e) => setSelectedSemester(e.target.value as 'ALL' | 'Semester 1' | 'Semester 2')}
-              aria-label="Pilih Cakupan Semester"
-              className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
-            >
-              <option value="ALL" className="text-slate-900">
-                Semua Semester
-              </option>
-              <option value="Semester 1" className="text-slate-900">
-                Semester 1
-              </option>
-              <option value="Semester 2" className="text-slate-900">
-                Semester 2
-              </option>
-            </select>
+            {/* Action Buttons */}
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenPenilaianSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenPenilaianSettings}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white transition cursor-pointer whitespace-nowrap"
+                  title="Buka Pengaturan Spreadsheet & Kode GAS Penilaian"
+                >
+                  <Database className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>Database Sheet</span>
+                </button>
+              )}
 
-            {onOpenPenilaianSettings && (
               <button
                 type="button"
-                onClick={onOpenPenilaianSettings}
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white transition cursor-pointer"
-                title="Buka Pengaturan Spreadsheet & Kode GAS Penilaian"
+                onClick={handleSyncData}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white transition disabled:opacity-60 cursor-pointer whitespace-nowrap"
               >
-                <Database className="w-4 h-4 text-amber-300" />
-                <span>Database Sheet</span>
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
+                <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Data'}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={handleSyncData}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white transition disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Data'}</span>
-            </button>
+              {activePlan && (
+                <button
+                  type="button"
+                  onClick={handleManualCloudSave}
+                  disabled={isSavingCloud}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-md transition disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  title="Simpan ulang rencana rekomendasi ini ke Sheet Rekomendasi_PKG di Google Spreadsheet"
+                >
+                  {isSavingCloud ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{isSavingCloud ? 'Menyimpan...' : 'Simpan ke Sheet'}</span>
+                </button>
+              )}
 
-            {activePlan && (
               <button
                 type="button"
-                onClick={handleManualCloudSave}
-                disabled={isSavingCloud}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-lg shadow-amber-900/30 transition disabled:opacity-60 cursor-pointer"
-                title="Simpan ulang rencana rekomendasi ini ke Sheet Rekomendasi_PKG di Google Spreadsheet"
+                onClick={() => setShowAddModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold shadow-md transition cursor-pointer whitespace-nowrap"
               >
-                {isSavingCloud ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <CloudUpload className="w-4 h-4" />
-                )}
-                <span>{isSavingCloud ? 'Menyimpan...' : 'Simpan ke Sheet'}</span>
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Tambah Manual</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => setShowAddModal(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold shadow-lg shadow-emerald-900/30 transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tambah Manual</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadPDF}
-              disabled={!activePlan || activePlan.programRekomendasi.length === 0}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white text-slate-900 hover:bg-slate-100 text-xs font-bold shadow-lg transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-            >
-              <Download className="w-4 h-4 text-indigo-700" />
-              <span>Unduh PDF</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleDownloadPDF}
+                disabled={!activePlan || activePlan.programRekomendasi.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-slate-900 hover:bg-slate-100 text-xs font-bold shadow-md transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                <span>Unduh PDF</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>

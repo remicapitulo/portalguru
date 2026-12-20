@@ -29,6 +29,18 @@ export function isViceHeadmasterIdentity(user?: Partial<User> | null, config?: P
   );
 }
 
+export function isStrictAdmin(user?: Partial<User> | null): boolean {
+  if (!user) return false;
+  const roleLower = String(user.role || '').trim().toLowerCase();
+  const cleanNip = normalizeCleanId(user.nip);
+  return (
+    roleLower === 'admin' ||
+    roleLower === 'administrator' ||
+    roleLower.includes('admin') ||
+    cleanNip === 'admin'
+  );
+}
+
 export function isAdminOrKepsek(user?: Partial<User> | null, config?: Partial<SchoolConfig> | null): boolean {
   if (!user) return false;
 
@@ -37,11 +49,7 @@ export function isAdminOrKepsek(user?: Partial<User> | null, config?: Partial<Sc
   const cleanNip = normalizeCleanId(user.nip);
 
   // Admin / Administrator selalu mendapat akses penuh
-  if (
-    roleLower === 'admin' ||
-    roleLower === 'administrator' ||
-    roleLower.includes('admin')
-  ) {
+  if (isStrictAdmin(user)) {
     return true;
   }
 
@@ -119,7 +127,48 @@ export function canAccessRekomendasi(user?: Partial<User> | null, config?: Parti
 export function isTendikOrOBRole(user?: Partial<User> | null): boolean {
   if (!user) return false;
   const roleLower = String(user.role || '').trim().toLowerCase();
-  return roleLower === 'tendik' || roleLower === 'ob';
+  const mapelLower = String(user.mapel || '').trim().toLowerCase();
+
+  if (
+    roleLower === 'tendik' ||
+    roleLower === 'ob' ||
+    roleLower.includes('tendik') ||
+    roleLower.includes('tenaga kependidikan') ||
+    roleLower.includes('tata usaha') ||
+    roleLower.includes('bendahara') ||
+    roleLower.includes('office boy') ||
+    roleLower.includes('kebersihan') ||
+    roleLower.includes('security') ||
+    roleLower.includes('satpam') ||
+    roleLower.includes('staf') ||
+    roleLower.includes('staff') ||
+    roleLower.includes('operator') ||
+    roleLower.includes('pustakawan')
+  ) {
+    return true;
+  }
+
+  // Jangan pernah mengklasifikasikan Kepsek/Admin sebagai Tendik/OB hanya dari mapel
+  if (
+    roleLower === 'admin' ||
+    roleLower === 'administrator' ||
+    roleLower === 'kepsek' ||
+    roleLower === 'kepala sekolah' ||
+    roleLower === 'headmaster'
+  ) {
+    return false;
+  }
+
+  return (
+    mapelLower.includes('tendik') ||
+    mapelLower.includes('tata usaha') ||
+    mapelLower.includes('bendahara') ||
+    /\bob\b/i.test(mapelLower) ||
+    mapelLower.includes('kebersihan') ||
+    mapelLower.includes('office boy') ||
+    mapelLower.includes('security') ||
+    mapelLower.includes('satpam')
+  );
 }
 
 export function isSafeHttpOrBlobUrl(url?: string | null): boolean {

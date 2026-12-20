@@ -43,6 +43,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     'nilai-murid': 'Nilai Mapel',
     eflayer: 'Update Eflayer',
     ketidakhadiran: 'Ketidakhadiran',
+    piket: 'Piket Penyambutan',
     penilaian: 'Penilaian Kinerja',
     rekomendasi: 'Rekomendasi Pengembangan Guru',
     'data-guru': 'Data Guru & Rekap',

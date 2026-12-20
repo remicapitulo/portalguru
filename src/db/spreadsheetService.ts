@@ -1,6 +1,7 @@
-import { AcademicEvent, UsulanItem, User, UploadRecord } from '../types';
+import { AcademicEvent, UsulanItem, User, UploadRecord, PiketItem } from '../types';
 import { dbService } from './storage';
 import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
+import { normalizeCoordinateString, normalizeRadiusMeter } from '../utils/piket';
 
 export interface SpreadsheetFolderInfo {
   success: boolean;
@@ -103,6 +104,63 @@ class GoogleSpreadsheetService {
     return this.cachedGetAction('getEvents', options);
   }
 
+  private cleanUsulanCell(raw: unknown): string {
+    const val = String(raw ?? '').trim();
+    if (!val) return '';
+    if (
+      /^#(REF|N\/A|VALUE|NAME|DIV\/0|NUM|ERROR|LOADING)[!?]?$/i.test(val) ||
+      val.toUpperCase() === 'LOADING...'
+    ) {
+      return '';
+    }
+    return val;
+  }
+
+  private mapUsulanRows(rows: any[]): UsulanItem[] {
+    const pickCell = (...values: unknown[]): string | undefined => {
+      for (const v of values) {
+        const cleaned = this.cleanUsulanCell(v);
+        if (cleaned) return cleaned;
+      }
+      return undefined;
+    };
+
+    return rows.map((u: any, i: number) => ({
+      id: `USL-SS-${u.rowIndex || i + 2}`,
+      rowIndex: u.rowIndex || i + 2,
+      nama: u.nama || 'Guru',
+      nip: String(u.nip || '').trim(),
+      mapel: u.mapel || 'Guru Mapel',
+      tanggal: u.tanggal || new Date().toISOString(),
+      isi: u.isi || '',
+      status: this.cleanUsulanCell(u.status),
+      tanggapan_admin: pickCell(
+        u.tanggapan_admin,
+        u.tanggapan,
+        u.catatan_tanggapan,
+        u.catatan_admin,
+        u.catatan,
+        u.respon,
+        u.balasan
+      ),
+      tanggapan_oleh: pickCell(
+        u.tanggapan_oleh,
+        u.ditanggapi_oleh,
+        u.penanggap,
+        u.oleh,
+        u.reviewer,
+        u.reviewed_by
+      ),
+      tanggapan_tanggal: pickCell(
+        u.tanggapan_tanggal,
+        u.tanggal_tanggapan,
+        u.waktu_tanggapan,
+        u.tgl_tanggapan,
+        u.reviewed_at
+      ),
+    }));
+  }
+
   // 2. Fetch Usulan from Sheet "usulan_guru"
   public async fetchUsulan(options?: FetchOptions): Promise<{
     success: boolean;
@@ -110,6 +168,20 @@ class GoogleSpreadsheetService {
     message?: string;
   }> {
     return this.cachedGetAction('getUsulan', options);
+  }
+
+  public async syncUsulan(options?: FetchOptions): Promise<{
+    success: boolean;
+    data?: UsulanItem[];
+    message?: string;
+  }> {
+    const res = await this.fetchUsulan(options);
+    if (res.success && Array.isArray(res.data)) {
+      const mapped = this.mapUsulanRows(res.data);
+      dbService.replaceUsulan(mapped);
+      return { success: true, data: mapped };
+    }
+    return { success: false, message: res.message };
   }
 
   // 3. Fetch Users from Sheet "user"
@@ -172,6 +244,11 @@ class GoogleSpreadsheetService {
             usersRes = { success: true, data: allJson.users };
             perangkatRes = { success: true, data: Array.isArray(allJson.perangkat) ? allJson.perangkat : [] };
             settingsRes = { success: true, data: allJson.settings || {} };
+            if (Array.isArray(allJson.piket)) {
+              const piketRes = { success: true, data: allJson.piket };
+              this.setReadCache(apiUrl, 'getPiket', piketRes);
+              dbService.replacePiket(this.mapPiketRows(allJson.piket));
+            }
 
             this.setReadCache(apiUrl, 'getEvents', eventsRes);
             this.setReadCache(apiUrl, 'getUsulan', usulanRes);
@@ -264,6 +341,21 @@ class GoogleSpreadsheetService {
         }
         if (s.eflayer_exemptions_json !== undefined && s.eflayer_exemptions_json !== null && String(s.eflayer_exemptions_json).trim() !== '') {
           configUpdates.eflayer_exemptions_json = String(s.eflayer_exemptions_json).trim();
+        }
+        const normLat = normalizeCoordinateString(s.piket_latitude, 'lat');
+        if (normLat) {
+          configUpdates.piket_latitude = normLat;
+        }
+        const normLng = normalizeCoordinateString(s.piket_longitude, 'lng');
+        if (normLng) {
+          configUpdates.piket_longitude = normLng;
+        }
+        const normRadius = normalizeRadiusMeter(s.piket_radius_meter);
+        if (normRadius !== null) {
+          configUpdates.piket_radius_meter = normRadius;
+        }
+        if (s.piket_location_name !== undefined && s.piket_location_name !== null && String(s.piket_location_name).trim() !== '') {
+          configUpdates.piket_location_name = String(s.piket_location_name).trim();
         }
 
         if (Object.keys(configUpdates).length > 0) {
@@ -365,18 +457,7 @@ class GoogleSpreadsheetService {
 
       if (usulanRes.success && Array.isArray(usulanRes.data)) {
         hasSuccess = true;
-        const mappedUsulan: UsulanItem[] = usulanRes.data.map((u: any, i: number) => ({
-          id: `USL-SS-${u.rowIndex || i + 2}`,
-          rowIndex: u.rowIndex || i + 2,
-          nama: u.nama || 'Guru',
-          nip: String(u.nip || '').trim(),
-          mapel: u.mapel || 'Guru Mapel',
-          tanggal: u.tanggal || new Date().toISOString(),
-          isi: u.isi || '',
-          status: (u.status || 'Terkirim') as any
-        }));
-
-        dbService.replaceUsulan(mappedUsulan);
+        dbService.replaceUsulan(this.mapUsulanRows(usulanRes.data));
       }
 
       if (hasSuccess) {
@@ -497,10 +578,13 @@ class GoogleSpreadsheetService {
     return dbService.authenticate(cleanNip, cleanPass);
   }
 
-  // 5. Add Usulan to Sheet "Usulan_Guru"
+  // 5. Add Usulan to Sheet "Usulan_Guru" (hanya kolom A-E; kolom F/Status otomatis dari SIPOSE)
   public async addUsulanToSpreadsheet(userNip: string, isiUsulan: string): Promise<{
     success: boolean;
     message: string;
+    rowIndex?: number;
+    tanggal?: string;
+    status?: string;
   }> {
     try {
       const res = await fetch(this.getApiUrl(), {
@@ -525,6 +609,8 @@ class GoogleSpreadsheetService {
   public async deleteUsulanFromSpreadsheet(rowIndex: number, userNip: string): Promise<{
     success: boolean;
     message: string;
+    locked?: boolean;
+    status?: string;
   }> {
     try {
       const res = await fetch(this.getApiUrl(), {
@@ -538,6 +624,183 @@ class GoogleSpreadsheetService {
       });
       const data = await res.json();
       if (data?.success) this.invalidateCache('getUsulan');
+      return data;
+    } catch (err: any) {
+      return { success: false, message: 'Koneksi error: ' + (err.message || String(err)) };
+    }
+  }
+
+  // ===== PIKET PENYAMBUTAN (SHEET "Piket") =====
+  private mapPiketRows(rows: any[]): PiketItem[] {
+    return rows
+      .filter((r: any) => r && (r.nama || r.nip || r.tanggal))
+      .map((r: any, i: number) => ({
+        id: String(r.id || `PKT-SS-${r.rowIndex || i + 2}`),
+        rowIndex: r.rowIndex || i + 2,
+        nip: String(r.nip || '').trim(),
+        nama: String(r.nama || 'Guru').trim(),
+        mapel: String(r.mapel || '').trim(),
+        hari: String(r.hari || '').trim(),
+        tanggal: String(r.tanggal || '').trim(),
+        jam_kehadiran: String(r.jam_kehadiran || r.jam || '').trim(),
+        latitude: (() => {
+          const n = normalizeCoordinateString(r.latitude, 'lat');
+          return n ? Number(n) : undefined;
+        })(),
+        longitude: (() => {
+          const n = normalizeCoordinateString(r.longitude, 'lng');
+          return n ? Number(n) : undefined;
+        })(),
+        jarak_meter: r.jarak_meter !== undefined && r.jarak_meter !== '' ? Number(r.jarak_meter) : undefined,
+        akurasi_gps: r.akurasi_gps !== undefined && r.akurasi_gps !== '' ? Number(r.akurasi_gps) : undefined,
+        sumber_waktu: String(r.sumber_waktu || '').trim(),
+        created_at: String(r.created_at || '').trim(),
+      }));
+  }
+
+  public async syncPiketSettings(options?: FetchOptions): Promise<{
+    success: boolean;
+    data?: {
+      piket_latitude?: string;
+      piket_longitude?: string;
+      piket_radius_meter?: number;
+      piket_location_name?: string;
+    };
+    message?: string;
+  }> {
+    try {
+      const res = await this.fetchSettings(options);
+      if (res && res.success && res.data && typeof res.data === 'object') {
+        const s = res.data;
+        const updates: {
+          piket_latitude?: string;
+          piket_longitude?: string;
+          piket_radius_meter?: number;
+          piket_location_name?: string;
+        } = {};
+        const normLat = normalizeCoordinateString(s.piket_latitude, 'lat');
+        const normLng = normalizeCoordinateString(s.piket_longitude, 'lng');
+        const normRadius = normalizeRadiusMeter(s.piket_radius_meter);
+        if (normLat) updates.piket_latitude = normLat;
+        if (normLng) updates.piket_longitude = normLng;
+        if (normRadius !== null) updates.piket_radius_meter = normRadius;
+        if (s.piket_location_name !== undefined && s.piket_location_name !== null && String(s.piket_location_name).trim() !== '') {
+          updates.piket_location_name = String(s.piket_location_name).trim();
+        }
+        if (Object.keys(updates).length > 0) {
+          dbService.updateConfig(updates);
+        }
+        return { success: true, data: updates };
+      }
+      return { success: false, message: res?.message || 'Gagal membaca titik koordinat dari sheet settings.' };
+    } catch (err: any) {
+      return { success: false, message: 'Koneksi error: ' + (err?.message || String(err)) };
+    }
+  }
+
+  public async fetchPiket(options?: FetchOptions): Promise<{
+    success: boolean;
+    data?: PiketItem[];
+    message?: string;
+  }> {
+    return this.cachedGetAction('getPiket', options);
+  }
+
+  public async syncPiket(options?: FetchOptions): Promise<{
+    success: boolean;
+    data?: PiketItem[];
+    message?: string;
+  }> {
+    try {
+      const res = await this.fetchPiket(options);
+      if (res.success && Array.isArray(res.data)) {
+        const mapped = this.mapPiketRows(res.data);
+        dbService.replacePiket(mapped);
+        return { success: true, data: mapped };
+      }
+      return {
+        success: false,
+        message: res.message || 'Gagal mengambil data dari sheet Piket. Pastikan Apps Script terbaru sudah di-deploy.',
+      };
+    } catch (err: any) {
+      return { success: false, message: 'Koneksi error: ' + (err.message || String(err)) };
+    }
+  }
+
+  public async fetchServerTimeFromGas(): Promise<{
+    success: boolean;
+    epochMs?: number;
+    dateYmd?: string;
+    timeHms?: string;
+    dayName?: string;
+    source?: string;
+  }> {
+    try {
+      const res = await fetch(`${this.getApiUrl()}?action=getServerTime&_t=${Date.now()}`);
+      const data = await res.json();
+      if (data && data.success && data.epochMs) {
+        return data;
+      }
+      return { success: false };
+    } catch {
+      return { success: false };
+    }
+  }
+
+  public async recordPiketToSpreadsheet(payload: {
+    userNip: string;
+    userNama: string;
+    userMapel?: string;
+    latitude: number;
+    longitude: number;
+    akurasiGps?: number;
+    jarakMeter?: number;
+  }): Promise<{
+    success: boolean;
+    message: string;
+    duplicate?: boolean;
+    outsideRadius?: boolean;
+    data?: PiketItem;
+  }> {
+    try {
+      const res = await fetch(this.getApiUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'recordPiket',
+          ...payload,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        this.invalidateCache('getPiket');
+        this.invalidateCache('getAll');
+      }
+      return data;
+    } catch (err: any) {
+      return { success: false, message: 'Koneksi error: ' + (err.message || String(err)) };
+    }
+  }
+
+  public async deletePiketFromSpreadsheet(
+    id: string,
+    rowIndex?: number
+  ): Promise<{ success: boolean; message: string }> {
+    try {
+      const res = await fetch(this.getApiUrl(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'deletePiket',
+          id,
+          rowIndex,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        this.invalidateCache('getPiket');
+        this.invalidateCache('getAll');
+      }
       return data;
     } catch (err: any) {
       return { success: false, message: 'Koneksi error: ' + (err.message || String(err)) };
@@ -818,16 +1081,30 @@ class GoogleSpreadsheetService {
     message: string;
   }> {
     try {
+      const sanitizedSettings = { ...settingsData };
+      if (sanitizedSettings.piket_latitude !== undefined) {
+        const normLat = normalizeCoordinateString(sanitizedSettings.piket_latitude, 'lat');
+        if (normLat) sanitizedSettings.piket_latitude = normLat;
+      }
+      if (sanitizedSettings.piket_longitude !== undefined) {
+        const normLng = normalizeCoordinateString(sanitizedSettings.piket_longitude, 'lng');
+        if (normLng) sanitizedSettings.piket_longitude = normLng;
+      }
+      if (sanitizedSettings.piket_radius_meter !== undefined) {
+        const normRadius = normalizeRadiusMeter(sanitizedSettings.piket_radius_meter);
+        if (normRadius !== null) sanitizedSettings.piket_radius_meter = String(normRadius);
+      }
+
       // Immediately reflect updates in local database state
-      dbService.updateConfig(settingsData);
+      dbService.updateConfig(sanitizedSettings);
 
       // Ensure both NIP and NIK aliases are sent so any column name in sheet settings matches
       const payloadSettings = {
-        ...settingsData,
-        headmaster_nik: settingsData.headmaster_nip || settingsData.headmaster_nik || '',
-        vice_headmaster_nik: settingsData.vice_headmaster_nip || settingsData.vice_headmaster_nik || '',
-        nik_wakil: settingsData.vice_headmaster_nip || settingsData.vice_headmaster_nik || '',
-        nik_kepala: settingsData.headmaster_nip || settingsData.headmaster_nik || '',
+        ...sanitizedSettings,
+        headmaster_nik: sanitizedSettings.headmaster_nip || sanitizedSettings.headmaster_nik || '',
+        vice_headmaster_nik: sanitizedSettings.vice_headmaster_nip || sanitizedSettings.vice_headmaster_nik || '',
+        nik_wakil: sanitizedSettings.vice_headmaster_nip || sanitizedSettings.vice_headmaster_nik || '',
+        nik_kepala: sanitizedSettings.headmaster_nip || sanitizedSettings.headmaster_nik || '',
       };
 
       const res = await fetch(this.getApiUrl(), {
@@ -841,12 +1118,24 @@ class GoogleSpreadsheetService {
       const data = await res.json();
       if (data && data.success) {
         this.invalidateCache('getSettings');
-        if (data.data) {
-          dbService.updateConfig(data.data);
+        this.invalidateCache('getAll');
+        const responseData = data.data && typeof data.data === 'object' ? { ...data.data } : { ...sanitizedSettings };
+        if (responseData.piket_latitude !== undefined) {
+          const rLat = normalizeCoordinateString(responseData.piket_latitude, 'lat');
+          if (rLat) responseData.piket_latitude = rLat;
         }
+        if (responseData.piket_longitude !== undefined) {
+          const rLng = normalizeCoordinateString(responseData.piket_longitude, 'lng');
+          if (rLng) responseData.piket_longitude = rLng;
+        }
+        if (responseData.piket_radius_meter !== undefined) {
+          const rRad = normalizeRadiusMeter(responseData.piket_radius_meter);
+          if (rRad !== null) responseData.piket_radius_meter = rRad;
+        }
+        dbService.updateConfig(responseData);
         return {
           success: true,
-          data: data.data || settingsData,
+          data: responseData,
           message: data.message || 'Pengaturan pimpinan & logo berhasil disimpan ke sheet "settings"!',
         };
       }

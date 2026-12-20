@@ -1,5 +1,6 @@
-import { AppDatabase, User, AcademicEvent, UploadRecord, UsulanItem, JurnalItem, KetidakhadiranItem, SchoolConfig, DocumentType, SemesterType, GradeClass } from '../types';
+import { AppDatabase, User, AcademicEvent, UploadRecord, UsulanItem, JurnalItem, KetidakhadiranItem, PiketItem, SchoolConfig, DocumentType, SemesterType, GradeClass } from '../types';
 import { initialDatabase, initialConfig } from './initialData';
+import { normalizeCoordinateString, normalizeRadiusMeter } from '../utils/piket';
 
 const STORAGE_KEY = 'portal_guru_smpit_pondok_duta_db_v1';
 const AUTH_KEY = 'portal_guru_logged_user';
@@ -126,8 +127,17 @@ class FlexibleDatabaseService {
                 : parsed.config.penilaian_spreadsheet_id,
               penilaian_apps_script_url: (!parsed.config.penilaian_apps_script_url || parsed.config.penilaian_apps_script_url.includes('AKfycbwNy8Gnl') || parsed.config.penilaian_apps_script_url.includes('AKfycbz2QHXUWcpxbsINs'))
                 ? 'https://script.google.com/macros/s/AKfycby-gw1SGTIsKc1JWSK5AaHeARqn2TBxcL25SOeJt8VpOUVGCwlXFphxpmbnGm9e8Ts/exec'
-                : parsed.config.penilaian_apps_script_url
+                : parsed.config.penilaian_apps_script_url,
+              piket_latitude: normalizeCoordinateString(parsed.config.piket_latitude, 'lat'),
+              piket_longitude: normalizeCoordinateString(parsed.config.piket_longitude, 'lng'),
+              piket_radius_meter: normalizeRadiusMeter(parsed.config.piket_radius_meter) ?? 50,
+              piket_location_name: parsed.config.piket_location_name || 'Gerbang Utama SMPIT Pondok Duta'
             };
+
+          if (!Array.isArray(parsed.piketList)) {
+            parsed.piketList = [];
+            needsResave = true;
+          }
 
           if (!parsed.config.penilaian_spreadsheet_id || parsed.config.penilaian_spreadsheet_id === '1D84CHqZvo7DQyhZ90uCphJhcOjDQh7EKt4Psey3BqdY') {
             parsed.config.penilaian_spreadsheet_id = '1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU';
@@ -494,6 +504,16 @@ class FlexibleDatabaseService {
       sanitized.headmaster_nip = sanitized.headmaster_nik;
     } else if (sanitized.headmaster_nip !== undefined) {
       sanitized.headmaster_nik = sanitized.headmaster_nip;
+    }
+    if (sanitized.piket_latitude !== undefined) {
+      sanitized.piket_latitude = normalizeCoordinateString(sanitized.piket_latitude, 'lat');
+    }
+    if (sanitized.piket_longitude !== undefined) {
+      sanitized.piket_longitude = normalizeCoordinateString(sanitized.piket_longitude, 'lng');
+    }
+    if (sanitized.piket_radius_meter !== undefined) {
+      const normRadius = normalizeRadiusMeter(sanitized.piket_radius_meter);
+      if (normRadius !== null) sanitized.piket_radius_meter = normRadius;
     }
     this.db.config = { ...this.db.config, ...sanitized };
     this.saveToStorage();
@@ -903,29 +923,21 @@ class FlexibleDatabaseService {
       ...item,
       id: 'USL-' + Math.random().toString(36).substring(2, 8).toUpperCase(),
       tanggal: new Date().toISOString(),
-      status: 'Terkirim'
+      status: ''
     };
     this.db.usulanList.unshift(newUsulan);
     this.saveToStorage();
     return newUsulan;
   }
 
-  public updateUsulanStatus(id: string, status: UsulanItem['status'], tanggapan?: string) {
-    this.db.usulanList = this.db.usulanList.map((u) =>
-      u.id === id
-        ? {
-            ...u,
-            status,
-            ...(tanggapan !== undefined ? { tanggapan_admin: tanggapan } : {})
-          }
-        : u
-    );
-    this.saveToStorage();
-  }
-
-  public deleteUsulan(id: string) {
+  public deleteUsulan(id: string): boolean {
+    const target = this.db.usulanList.find((u) => u.id === id);
+    if (target && isUsulanDeleteLocked(target.status)) {
+      return false;
+    }
     this.db.usulanList = this.db.usulanList.filter((u) => u.id !== id);
     this.saveToStorage();
+    return true;
   }
 
   public replaceUsulan(usulan: UsulanItem[]) {
@@ -1039,6 +1051,43 @@ class FlexibleDatabaseService {
     this.saveToStorage();
   }
 
+  // ===== PIKET PENYAMBUTAN GURU (DATABASE UTAMA SHEET "Piket") =====
+  public getPiketList(nip?: string): PiketItem[] {
+    const list = Array.isArray(this.db.piketList) ? this.db.piketList : [];
+    if (nip) {
+      const clean = nip.replace(/^T-|^USR-/, '').trim();
+      return list.filter((p) => p.nip === nip || p.nip.replace(/^T-|^USR-/, '').trim() === clean);
+    }
+    return list;
+  }
+
+  public replacePiket(list: PiketItem[]) {
+    this.db.piketList = Array.isArray(list) ? list : [];
+    this.saveToStorage();
+  }
+
+  public addPiket(item: PiketItem): PiketItem {
+    if (!Array.isArray(this.db.piketList)) {
+      this.db.piketList = [];
+    }
+    const existingIdx = this.db.piketList.findIndex(
+      (p) => p.id === item.id || (p.nip === item.nip && p.tanggal === item.tanggal)
+    );
+    if (existingIdx !== -1) {
+      this.db.piketList[existingIdx] = { ...this.db.piketList[existingIdx], ...item };
+    } else {
+      this.db.piketList.unshift(item);
+    }
+    this.saveToStorage();
+    return item;
+  }
+
+  public deletePiket(id: string) {
+    if (!Array.isArray(this.db.piketList)) return;
+    this.db.piketList = this.db.piketList.filter((item) => item.id !== id);
+    this.saveToStorage();
+  }
+
   // ===== BACKUP, RESTORE & EXPORT / IMPORT =====
   public exportDatabaseJSON(): string {
     return JSON.stringify(this.db, null, 2);
@@ -1062,6 +1111,18 @@ class FlexibleDatabaseService {
     this.db = JSON.parse(JSON.stringify(initialDatabase));
     this.saveToStorage();
   }
+}
+
+export function isUsulanDeleteLocked(status?: string): boolean {
+  const s = String(status || '').trim().toLowerCase();
+  if (!s) return false;
+  if (s.includes('belum diproses') || s.includes('belum proses')) return false;
+  return (
+    s.includes('diterima') ||
+    s.includes('proses') ||
+    s.includes('ditolak') ||
+    s.includes('pending')
+  );
 }
 
 export const dbService = new FlexibleDatabaseService();
