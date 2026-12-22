@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, CheckCircle2, AlertCircle, Save, User, Lock, Award, BookOpenCheck, RefreshCw } from 'lucide-react';
 import { User as UserType, SchoolConfig, SemesterType } from '../../types';
-import { penilaianService } from '../../db/penilaianService';
+import {
+  penilaianService,
+  calculateAverageFilledScores,
+  isMatchingTeacherIdentity,
+} from '../../db/penilaianService';
 import { dbService } from '../../db/storage';
 import { DecimalScoreInput } from './DecimalScoreInput';
 import { isTendikOrOBRole } from '../../utils/roles';
@@ -49,19 +53,27 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
     (t) => t.nip !== 'admin' && t.nama && t.nama.trim().length > 2 && !penilaianService.isHeadmaster(t, config)
   );
 
+  const resolvedCurrentUser =
+    (currentUser && allTeachers.find((t) => isMatchingTeacherIdentity(t.nip, currentUser, currentUser.nip_aliases))) ||
+    currentUser;
+
   // Guru hanya bisa melihat dirinya sendiri jika bukan admin/penilai
   const displayedTeachers = canEdit
     ? evaluatedTeachers
-    : evaluatedTeachers.filter((t) => currentUser && t.nip === currentUser.nip);
+    : evaluatedTeachers.filter(
+        (t) =>
+          resolvedCurrentUser &&
+          isMatchingTeacherIdentity(t.nip, resolvedCurrentUser, resolvedCurrentUser.nip_aliases)
+      );
 
   const [selectedNip, setSelectedNip] = useState<string>(() => {
-    if (!canEdit && currentUser) return currentUser.nip;
+    if (!canEdit && resolvedCurrentUser) return resolvedCurrentUser.nip;
     return evaluatedTeachers[0]?.nip || '';
   });
 
   const selectedTeacher = evaluatedTeachers.find((t) => t.nip === selectedNip) || null;
   const isTargetNonGuru = isTendikOrOBRole(selectedTeacher);
-  const isSelfNonGuru = isTendikOrOBRole(currentUser);
+  const isSelfNonGuru = isTendikOrOBRole(resolvedCurrentUser);
 
   const currentRecord = selectedNip
     ? penilaianService.getSupervisi(selectedNip, academicYear, semester)
@@ -152,24 +164,26 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
   };
 
   const allSupervisi = penilaianService.getAllSupervisi(academicYear, semester);
+  const hasUploadRecordsSynced = dbService.getAllUploadRecords().length > 0;
 
   // Data supervisi milik user sendiri (untuk tampilan Guru / Tendik / OB)
-  const myRecord = currentUser
-    ? penilaianService.getSupervisi(currentUser.nip, academicYear, semester)
+  const myRecord = resolvedCurrentUser
+    ? penilaianService.getSupervisi(resolvedCurrentUser.nip, academicYear, semester)
     : undefined;
 
-  const myProgress = (!isSelfNonGuru && currentUser) ? dbService.calculateTeacherProgress(currentUser.nip) : null;
+  const myProgress =
+    !isSelfNonGuru && resolvedCurrentUser ? dbService.calculateTeacherProgress(resolvedCurrentUser.nip) : null;
+  const myAutoAdmin = myProgress ? myProgress.percentage : 0;
   const myEffectiveAdmin = isSelfNonGuru
     ? (myRecord?.administrasi || 0)
-    : ((myRecord && myRecord.administrasi > 0)
-      ? myRecord.administrasi
-      : (myProgress ? myProgress.percentage : 0));
+    : hasUploadRecordsSynced
+      ? myAutoAdmin
+      : (myRecord?.administrasi || myAutoAdmin);
 
-  const myAvg = (myRecord && myRecord.kbm > 0) || myEffectiveAdmin > 0
-    ? Math.round((((myRecord?.kbm || 0) + myEffectiveAdmin) / 2) * 10) / 10
-    : 0;
+  const myAvg = calculateAverageFilledScores([myRecord?.kbm, myEffectiveAdmin]);
 
   const livePreviewAdmin = isTargetNonGuru ? (Number(administrasi) || 0) : autoAdministrasiScore;
+  const livePreviewAvg = calculateAverageFilledScores([kbm, livePreviewAdmin]);
 
   return (
     <div className="space-y-6">
@@ -263,7 +277,17 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
               <div className="flex items-baseline gap-2">
                 <span className="text-3xl font-black text-white">{myAvg > 0 ? myAvg : '-'}</span>
                 <span className="text-xs text-purple-300 font-bold">
-                  {myAvg >= 91 ? 'Amat Baik' : myAvg >= 81 ? 'Baik' : myAvg > 0 ? 'Cukup' : 'Belum Dinilai'}
+                  {myAvg >= 91
+                    ? 'Amat Baik'
+                    : myAvg >= 86
+                      ? 'Baik Sekali'
+                      : myAvg >= 81
+                        ? 'Baik'
+                        : myAvg >= 71
+                          ? 'Cukup'
+                          : myAvg > 0
+                            ? 'Perlu Pembinaan'
+                            : 'Belum Dinilai'}
                 </span>
               </div>
               <p className="text-[11px] text-purple-200">
@@ -414,7 +438,7 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
               <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-purple-900">Rata-rata Supervisi:</span>
                 <span className="text-sm font-black text-purple-800">
-                  {kbm > 0 || livePreviewAdmin > 0 ? Math.round(((kbm + livePreviewAdmin) / 2) * 10) / 10 : 0}
+                  {livePreviewAvg > 0 ? livePreviewAvg : '-'}
                 </span>
               </div>
 
@@ -471,16 +495,16 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {evaluatedTeachers.map((t, idx) => {
                     const rowIsNonGuru = isTendikOrOBRole(t);
-                    const rec = allSupervisi.find((s) => s.target_nip === t.nip);
+                    const rec = allSupervisi.find((s) => isMatchingTeacherIdentity(s.target_nip, t));
                     const tProg = !rowIsNonGuru ? dbService.calculateTeacherProgress(t.nip) : null;
                     const autoScore = tProg ? tProg.percentage : 0;
                     const effectiveAdmin = rowIsNonGuru
                       ? (rec?.administrasi || 0)
-                      : ((rec && rec.administrasi > 0) ? rec.administrasi : autoScore);
+                      : hasUploadRecordsSynced
+                        ? autoScore
+                        : (rec?.administrasi || autoScore);
                     const kbmVal = rec?.kbm || 0;
-                    const avg = (kbmVal > 0 || effectiveAdmin > 0)
-                      ? Math.round(((kbmVal + effectiveAdmin) / 2) * 10) / 10
-                      : 0;
+                    const avg = calculateAverageFilledScores([kbmVal, effectiveAdmin]);
 
                     return (
                       <tr
@@ -502,19 +526,17 @@ export const SupervisiTab: React.FC<SupervisiTabProps> = ({
                           </span>
                         </td>
                         <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
-                          {rec?.kbm ?? '-'}
+                          {kbmVal > 0 ? kbmVal : '-'}
                         </td>
                         <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
                           {rowIsNonGuru ? (
                             <span>{rec && rec.administrasi > 0 ? rec.administrasi : '-'}</span>
-                          ) : rec && rec.administrasi > 0 ? (
-                            <span>{rec.administrasi}</span>
                           ) : (
                             <span
                               className="text-emerald-700 font-bold inline-flex items-center gap-0.5"
                               title={`Otomatis dari Kelengkapan Upload Perangkat: ${tProg?.percentage || 0}% (${tProg?.filledSlots || 0}/${tProg?.totalSlots || 36} kategori)`}
                             >
-                              {effectiveAdmin > 0 ? effectiveAdmin : 0}
+                              {effectiveAdmin > 0 ? effectiveAdmin : '-'}
                               <span className="text-[9px] text-emerald-600 font-sans font-normal">(auto)</span>
                             </span>
                           )}

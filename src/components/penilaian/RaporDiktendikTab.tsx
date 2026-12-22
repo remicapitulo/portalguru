@@ -26,6 +26,7 @@ import {
   RaporDiktendikItem,
   INDIKATOR_PENILAIAN,
   PENILAIAN_SPREADSHEET_ID,
+  isMatchingTeacherIdentity,
 } from '../../db/penilaianService';
 import { isTendikOrOBRole } from '../../utils/roles';
 
@@ -67,16 +68,34 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
     );
     // Guru HANYA bisa melihat dan mencetak rapor diri sendiri, tidak bisa melihat guru lain
     if (!canSeeAll && currentUser) {
-      const selfList = baseList.filter((t) => t.nip === currentUser.nip);
+      const selfList = baseList.filter((t) =>
+        isMatchingTeacherIdentity(t.nip, currentUser, currentUser.nip_aliases)
+      );
       return selfList.length > 0 ? selfList : [currentUser];
     }
     return baseList;
   }, [allTeachers, config, canSeeAll, currentUser]);
 
   const raporList = useMemo(() => {
-    return penilaianService.calculateRaporDiktendik(evaluatedTeachers, academicYear, semester);
+    return penilaianService.calculateRaporDiktendik(evaluatedTeachers, academicYear, semester, config);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [evaluatedTeachers, academicYear, semester, refreshTrigger]);
+  }, [evaluatedTeachers, academicYear, semester, config, refreshTrigger]);
+
+  const pillarCompleteness = useMemo(() => {
+    const total = raporList.length;
+    const supReady = raporList.filter((r) => r.supervisi.kbm > 0).length;
+    const absManualReady = raporList.filter(
+      (r) =>
+        r.absensi.kehadiran > 0 ||
+        r.absensi.keterlambatan > 0 ||
+        r.absensi.kepulangan > 0 ||
+        r.absensi.doa_bersama > 0
+    ).length;
+    const yayReady = raporList.filter((r) => r.yayasan.rataRata > 0).length;
+    const adabReady = raporList.filter((r) => r.adab.rataRata > 0).length;
+    const adabKepsekReady = raporList.filter((r) => r.adab.hasHeadmasterReview).length;
+    return { total, supReady, absManualReady, yayReady, adabReady, adabKepsekReady };
+  }, [raporList]);
 
   const filteredRapor = useMemo(() => {
     return raporList.filter((item) => {
@@ -131,9 +150,9 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
         <td style="text-align:center;font-weight:bold;">${item.yayasan.rataRata || '-'}</td>
         <td style="text-align:center;font-weight:bold;">${item.adab.rataRata || '-'}</td>
         <td style="text-align:center;">${item.peerReviewCount}</td>
-        <td style="text-align:center;font-weight:bold;">${item.jumlah}</td>
-        <td style="text-align:center;font-weight:bold;background-color:#EDE9FE;">${item.rata_rata}</td>
-        <td style="text-align:center;font-weight:bold;">${item.kategori}</td>
+        <td style="text-align:center;font-weight:bold;">${item.jumlah > 0 ? item.jumlah : '-'}</td>
+        <td style="text-align:center;font-weight:bold;background-color:#EDE9FE;">${item.rata_rata > 0 ? item.rata_rata : '-'}</td>
+        <td style="text-align:center;font-weight:bold;">${item.rata_rata > 0 ? item.kategori : '-'}</td>
         <td>${item.catatanYayasan || '-'}</td>
       </tr>
     `).join('');
@@ -278,9 +297,9 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
       item.absensi.rataRata > 0 ? `${item.absensi.rataRata}` : '-',
       item.yayasan.rataRata > 0 ? `${item.yayasan.rataRata}` : '-',
       item.adab.rataRata > 0 ? `${item.adab.rataRata}` : '-',
-      item.jumlah,
-      item.rata_rata,
-      item.kategori,
+      item.jumlah > 0 ? item.jumlah : '-',
+      item.rata_rata > 0 ? item.rata_rata : '-',
+      item.rata_rata > 0 ? item.kategori : '-',
       item.catatanYayasan || '-'
     ]);
 
@@ -431,6 +450,14 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
             >
               C
             </button>
+            <button
+              onClick={() => setCategoryFilter('D')}
+              className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
+                categoryFilter === 'D' ? 'bg-rose-600 text-white shadow-xs' : 'text-rose-700'
+              }`}
+            >
+              D
+            </button>
           </div>
 
           {/* Search */}
@@ -513,6 +540,57 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
             >
               ✕
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Ringkasan Kelengkapan 4 Pilar Penilaian (Agar langsung terlihat pilar mana yang belum terisi) */}
+      {canSeeAll && pillarCompleteness.total > 0 && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white p-3.5 rounded-2xl border border-purple-200/80 shadow-xs">
+            <div className="flex items-center justify-between text-[11px] font-bold text-purple-800">
+              <span>1. Supervisi (1a/1b)</span>
+              <span className="font-mono">{pillarCompleteness.supReady}/{pillarCompleteness.total}</span>
+            </div>
+            <p className="text-[10px] text-slate-500 mt-1">
+              {pillarCompleteness.supReady === pillarCompleteness.total
+                ? 'Semua KBM & Perangkat terisi'
+                : `${pillarCompleteness.total - pillarCompleteness.supReady} guru belum dinilai 1a KBM`}
+            </p>
+          </div>
+
+          <div className={`bg-white p-3.5 rounded-2xl border shadow-xs ${pillarCompleteness.absManualReady === 0 ? 'border-amber-300 bg-amber-50/40' : 'border-blue-200/80'}`}>
+            <div className="flex items-center justify-between text-[11px] font-bold text-blue-800">
+              <span>2. Absensi (2a–2d + 2e)</span>
+              <span className="font-mono">{pillarCompleteness.absManualReady}/{pillarCompleteness.total}</span>
+            </div>
+            <p className="text-[10px] text-slate-600 mt-1">
+              {pillarCompleteness.absManualReady === 0
+                ? '2a–2d belum diinput (baru 2e Eflyer otomatis)'
+                : `${pillarCompleteness.absManualReady} guru sudah terisi absensi 2a–2d`}
+            </p>
+          </div>
+
+          <div className={`bg-white p-3.5 rounded-2xl border shadow-xs ${pillarCompleteness.yayReady === 0 ? 'border-amber-300 bg-amber-50/40' : 'border-emerald-200/80'}`}>
+            <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800">
+              <span>3. Yayasan (3a–3c)</span>
+              <span className="font-mono">{pillarCompleteness.yayReady}/{pillarCompleteness.total}</span>
+            </div>
+            <p className="text-[10px] text-slate-600 mt-1">
+              {pillarCompleteness.yayReady === 0
+                ? 'Belum diinput — komponen Yayasan belum masuk Rapor'
+                : `${pillarCompleteness.yayReady} guru sudah dinilai kegiatan Yayasan`}
+            </p>
+          </div>
+
+          <div className="bg-white p-3.5 rounded-2xl border border-indigo-200/80 shadow-xs">
+            <div className="flex items-center justify-between text-[11px] font-bold text-indigo-800">
+              <span>4. Adab Sejawat + Kepsek</span>
+              <span className="font-mono">{pillarCompleteness.adabReady}/{pillarCompleteness.total}</span>
+            </div>
+            <p className="text-[10px] text-slate-500 mt-1">
+              Penilaian Kepsek: {pillarCompleteness.adabKepsekReady}/{pillarCompleteness.total} guru
+            </p>
           </div>
         </div>
       )}
@@ -629,7 +707,7 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
 
                     {/* Jumlah */}
                     <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-700 bg-slate-50">
-                      {item.jumlah}
+                      {item.jumlah > 0 ? item.jumlah : '-'}
                     </td>
 
                     {/* Nilai Akhir */}
@@ -639,9 +717,13 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
 
                     {/* Kategori */}
                     <td className="py-2.5 px-2 text-center">
-                      <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black border ${getKategoriBadge(item.kategori)}`}>
-                        {item.kategori}
-                      </span>
+                      {item.rata_rata > 0 ? (
+                        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black border ${getKategoriBadge(item.kategori)}`}>
+                          {item.kategori}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 font-bold">-</span>
+                      )}
                     </td>
 
                     {/* Aksi: Cetak Rapor & Detail */}
@@ -719,11 +801,11 @@ export const RaporDiktendikTab: React.FC<RaporDiktendikTabProps> = ({
               <div className="p-4 rounded-2xl bg-slate-900 text-white flex items-center justify-between">
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Nilai Akhir Rapor</span>
-                  <span className="text-2xl font-black text-purple-300">{selectedDetail.rata_rata}</span>
+                  <span className="text-2xl font-black text-purple-300">{selectedDetail.rata_rata > 0 ? selectedDetail.rata_rata : '-'}</span>
                 </div>
                 <div className="text-right">
                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Kategori Mutu</span>
-                  <span className="text-lg font-black text-emerald-400">{selectedDetail.kategoriLabel}</span>
+                  <span className="text-lg font-black text-emerald-400">{selectedDetail.rata_rata > 0 ? selectedDetail.kategoriLabel : '-'}</span>
                 </div>
               </div>
 

@@ -719,7 +719,7 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
 
       {/* OVERALL TEACHER PROGRESS CARD */}
       {activeTeacher && (
-        <div className="bg-white p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xs space-y-3.5 sm:space-y-4">
+        <div id="perangkat-progress-section" className="scroll-mt-20 bg-white p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xs space-y-3.5 sm:space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
             <div className="min-w-0">
               <span className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider block">

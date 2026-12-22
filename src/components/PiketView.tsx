@@ -50,6 +50,7 @@ interface PiketViewProps {
   allTeachers: User[];
   piketList: PiketItem[];
   requestedTab?: { tab: PiketTab; nonce: number } | null;
+  onActiveTabChange?: (tab: PiketTab) => void;
 }
 
 type PiketTab = 'kehadiran' | 'laporan';
@@ -87,6 +88,7 @@ export const PiketView: React.FC<PiketViewProps> = ({
   allTeachers,
   piketList,
   requestedTab,
+  onActiveTabChange,
 }) => {
   const isAdmin = isAdminOrKepsek(currentUser, config);
 
@@ -107,7 +109,8 @@ export const PiketView: React.FC<PiketViewProps> = ({
     } catch {
       // Ignore storage error
     }
-  }, [activeTab]);
+    onActiveTabChange?.(activeTab);
+  }, [activeTab, onActiveTabChange]);
 
   useEffect(() => {
     if (!requestedTab?.tab) return;
@@ -222,12 +225,12 @@ export const PiketView: React.FC<PiketViewProps> = ({
     return () => window.clearInterval(timer);
   }, [timeSync]);
 
-  // Sync Piket sheet AND live GPS settings on mount / manual refresh
+  // Sync Piket sheet AND live GPS settings (manual refresh or initial load if syncAll not yet done)
   const handleSyncSheet = useCallback(async (force = true) => {
     setSyncingSheet(true);
     try {
       const [settingsRes, piketRes] = await Promise.all([
-        spreadsheetService.syncPiketSettings({ force: true }),
+        spreadsheetService.syncPiketSettings({ force }),
         spreadsheetService.syncPiket({ force }),
       ]);
       if (force) {
@@ -246,7 +249,9 @@ export const PiketView: React.FC<PiketViewProps> = ({
   }, [showToast]);
 
   useEffect(() => {
-    handleSyncSheet(false);
+    if (!spreadsheetService.hasSyncedAllThisSession()) {
+      handleSyncSheet(false);
+    }
   }, [handleSyncSheet]);
 
   // Request one-shot GPS refresh

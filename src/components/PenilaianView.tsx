@@ -18,6 +18,7 @@ import {
   penilaianService,
   DEFAULT_PENILAIAN_APPS_SCRIPT_URL,
 } from '../db/penilaianService';
+import { eflyerService } from '../db/eflayerService';
 import { isAdminOrKepsek, isWakasekRole } from '../utils/roles';
 import { PenilaianRekanTab } from './penilaian/PenilaianRekanTab';
 import { StatusPengisianTab } from './penilaian/StatusPengisianTab';
@@ -42,6 +43,8 @@ interface PenilaianViewProps {
   currentUser: User | null;
   config: SchoolConfig;
   allTeachers: User[];
+  requestedTab?: { tab: PenilaianTabType; nonce: number } | null;
+  onActiveTabChange?: (tab: PenilaianTabType) => void;
   onOpenPenilaianSettings?: () => void;
 }
 
@@ -49,6 +52,8 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
   currentUser,
   config,
   allTeachers,
+  requestedTab,
+  onActiveTabChange,
   onOpenPenilaianSettings,
 }) => {
   const isAdmin = isAdminOrKepsek(currentUser, config);
@@ -69,6 +74,9 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
   ];
 
   const [activeTab, setActiveTab] = useState<PenilaianTabType>(() => {
+    if (requestedTab?.tab && validPenilaianTabs.includes(requestedTab.tab)) {
+      return requestedTab.tab;
+    }
     try {
       const saved = localStorage.getItem(PENILAIAN_SUBTAB_KEY) as PenilaianTabType | null;
       if (saved && validPenilaianTabs.includes(saved)) {
@@ -86,9 +94,15 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
     } catch {
       // Ignore storage errors
     }
-  }, [activeTab]);
-  const [academicYear] = useState<string>(config.academic_year || '2026/2027');
-  const [semester] = useState<SemesterType>(config.semester_active || 'Semester 1');
+    onActiveTabChange?.(activeTab);
+  }, [activeTab, onActiveTabChange]);
+
+  useEffect(() => {
+    if (!requestedTab?.tab) return;
+    setActiveTab(requestedTab.tab);
+  }, [requestedTab]);
+  const academicYear = config.academic_year || '2026/2027';
+  const semester: SemesterType = config.semester_active || 'Semester 1';
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [teacherForPrint, setTeacherForPrint] = useState<User | null>(null);
 
@@ -102,20 +116,32 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
     }
   }, [config.penilaian_apps_script_url]);
 
-  // Initial background sync from Google Spreadsheet (skipped if already synced recently or shares in-flight request)
+  // Attach only if the one-time initial session sync hasn't completed yet
   useEffect(() => {
-    if (penilaianService.isSyncFresh(activeGasUrl)) {
+    let isActive = true;
+    const needPenilaianSync = !penilaianService.isSyncFresh(activeGasUrl);
+    const needEflyerSync = !eflyerService.hasFetchedThisSession();
+
+    if (!needPenilaianSync && !needEflyerSync) {
       return;
     }
 
-    let isActive = true;
-    setSyncing(true);
-    penilaianService
-      .syncFromGAS(activeGasUrl)
-      .then((res) => {
+    if (needPenilaianSync) {
+      setSyncing(true);
+    }
+
+    Promise.all([
+      needPenilaianSync
+        ? penilaianService.syncFromGAS(activeGasUrl)
+        : Promise.resolve({ success: true, count: 0, fromCache: true }),
+      needEflyerSync
+        ? eflyerService.fetchSpreadsheetReports().catch(() => null)
+        : Promise.resolve(null),
+    ])
+      .then(([res]) => {
         if (!isActive) return;
         setRefreshTrigger((prev) => prev + 1);
-        if (res.success && !res.fromCache) {
+        if (res && res.success && !res.fromCache) {
           setSyncMessage(`Berhasil memuat ${res.count} data terbaru dari database Google Spreadsheet.`);
           setTimeout(() => setSyncMessage(null), 4000);
         }
@@ -124,7 +150,7 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
         console.warn('Initial sync warning:', err);
       })
       .finally(() => {
-        if (isActive) {
+        if (isActive && needPenilaianSync) {
           setSyncing(false);
         }
       });
@@ -138,7 +164,10 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
     setSyncing(true);
     setSyncMessage(null);
     try {
-      const res = await penilaianService.syncFromGAS(activeGasUrl, { force: true });
+      const [res] = await Promise.all([
+        penilaianService.syncFromGAS(activeGasUrl, { force: true }),
+        eflyerService.fetchSpreadsheetReports({ force: true }).catch(() => null),
+      ]);
       setRefreshTrigger((prev) => prev + 1);
       if (res.success) {
         setSyncMessage(`Berhasil memuat ${res.count} data terbaru dari database Google Spreadsheet.`);
@@ -339,6 +368,7 @@ export const PenilaianView: React.FC<PenilaianViewProps> = ({
           academicYear={academicYear}
           semester={semester}
           refreshTrigger={refreshTrigger}
+          config={config}
         />
       )}
 

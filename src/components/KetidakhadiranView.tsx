@@ -63,6 +63,7 @@ interface KetidakhadiranViewProps {
   allTeachers: User[];
   ketidakhadiranList: KetidakhadiranItem[];
   requestedTab?: { tab: SubTab; nonce: number } | null;
+  onActiveTabChange?: (tab: SubTab) => void;
 }
 
 type SubTab = 'daftar' | 'kalender' | 'form' | 'rekap' | 'spreadsheet';
@@ -114,7 +115,8 @@ export const KetidakhadiranView: React.FC<KetidakhadiranViewProps> = ({
   config,
   allTeachers,
   ketidakhadiranList,
-  requestedTab
+  requestedTab,
+  onActiveTabChange,
 }) => {
   const isAdminOrKepsek = checkAdminOrKepsek(currentUser, config);
 
@@ -216,7 +218,8 @@ export const KetidakhadiranView: React.FC<KetidakhadiranViewProps> = ({
     } catch {
       // Ignore storage errors
     }
-  }, [activeTab]);
+    onActiveTabChange?.(activeTab);
+  }, [activeTab, onActiveTabChange]);
 
   useEffect(() => {
     if (!requestedTab?.tab) return;

@@ -3,9 +3,11 @@ import { X, MessageCircle, Mail, ExternalLink } from 'lucide-react';
 import { dbService } from './db/storage';
 import { spreadsheetService } from './db/spreadsheetService';
 import { penilaianService } from './db/penilaianService';
+import { eflyerService } from './db/eflayerService';
 import { AppDatabase, User } from './types';
 import { Navbar } from './components/Navbar';
 import { Sidebar, NavItem } from './components/Sidebar';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { LoginModal } from './components/LoginModal';
 import { BerandaView } from './components/BerandaView';
 import { PerangkatView } from './components/PerangkatView';
@@ -16,12 +18,18 @@ import { DataGuruView } from './components/DataGuruView';
 import { DatabaseManagerView, SettingsSectionType } from './components/DatabaseManagerView';
 import { ReportPrintView } from './components/ReportPrintView';
 import { UpdateEflyerView } from './components/UpdateEflyerView';
-import { PenilaianView } from './components/PenilaianView';
+import { PenilaianView, PenilaianTabType } from './components/PenilaianView';
 import { RekomendasiView } from './components/RekomendasiView';
 import { KetidakhadiranView } from './components/KetidakhadiranView';
 import { PiketView } from './components/PiketView';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { isAdminOrKepsek, isTendikOrOBRole, canAccessDataGuru, canAccessRekomendasi } from './utils/roles';
+import {
+  isAdminOrKepsek,
+  isWakasekRole,
+  isTendikOrOBRole,
+  canAccessDataGuru,
+  canAccessRekomendasi,
+} from './utils/roles';
 
 const VALID_TABS: ReadonlyArray<NavItem | 'report-print'> = [
   'beranda',
@@ -97,15 +105,79 @@ export default function App() {
     tab: 'daftar' | 'kalender' | 'form' | 'rekap' | 'spreadsheet';
     nonce: number;
   } | null>(null);
+  const [ketidakhadiranActiveTab, setKetidakhadiranActiveTab] = useState<
+    'daftar' | 'kalender' | 'form' | 'rekap' | 'spreadsheet'
+  >(() => {
+    try {
+      const saved = localStorage.getItem('portal_guru_ketidakhadiran_subtab');
+      if (saved === 'daftar' || saved === 'kalender' || saved === 'form' || saved === 'rekap' || saved === 'spreadsheet') {
+        return saved;
+      }
+    } catch {}
+    return 'daftar';
+  });
+
   const [eflayerTabRequest, setEflayerTabRequest] = useState<{
     tab: 'form' | 'progress' | 'exemptions';
     nonce: number;
   } | null>(null);
+  const [eflayerActiveTab, setEflayerActiveTab] = useState<'form' | 'progress' | 'exemptions'>(() => {
+    try {
+      const saved = localStorage.getItem('portal_guru_eflayer_subtab');
+      if (saved === 'form' || saved === 'progress' || saved === 'exemptions') {
+        return saved;
+      }
+    } catch {}
+    return 'form';
+  });
+
   const [perangkatFocusNonce, setPerangkatFocusNonce] = useState<number>(0);
+
   const [piketTabRequest, setPiketTabRequest] = useState<{
     tab: 'kehadiran' | 'laporan';
     nonce: number;
   } | null>(null);
+  const [piketActiveTab, setPiketActiveTab] = useState<'kehadiran' | 'laporan'>(() => {
+    try {
+      const saved = localStorage.getItem('portal_guru_piket_subtab');
+      if (saved === 'kehadiran' || saved === 'laporan') {
+        return saved;
+      }
+    } catch {}
+    return 'kehadiran';
+  });
+
+  const [kaldikAddNonce, setKaldikAddNonce] = useState<number>(0);
+  const [usulanFormNonce, setUsulanFormNonce] = useState<number>(0);
+
+  const [nilaiViewModeRequest, setNilaiViewModeRequest] = useState<{
+    mode: 'academic' | 'calendar';
+    nonce: number;
+  } | null>(null);
+  const [nilaiActiveMode, setNilaiActiveMode] = useState<'academic' | 'calendar'>('academic');
+
+  const [penilaianTabRequest, setPenilaianTabRequest] = useState<{
+    tab: PenilaianTabType;
+    nonce: number;
+  } | null>(null);
+  const [penilaianActiveTab, setPenilaianActiveTab] = useState<PenilaianTabType>(() => {
+    try {
+      const saved = localStorage.getItem('portal_guru_penilaian_subtab') as PenilaianTabType | null;
+      if (
+        saved === 'rekan' ||
+        saved === 'status' ||
+        saved === 'supervisi' ||
+        saved === 'absensi' ||
+        saved === 'yayasan' ||
+        saved === 'rapor' ||
+        saved === 'cetak' ||
+        saved === 'ai-pkg'
+      ) {
+        return saved;
+      }
+    } catch {}
+    return 'rekan';
+  });
 
   // Subscribe to database changes and auto-sync from spreadsheet
   useEffect(() => {
@@ -113,7 +185,7 @@ export default function App() {
       setDb({ ...updatedDb });
     });
 
-    // Initial background sync from Google Spreadsheet (Main DB & Penilaian DB)
+    // Initial one-time background sync from Google Spreadsheets (Main DB, Penilaian DB, & Eflyer DB)
     spreadsheetService.syncAll().catch((err) => {
       console.warn('Initial spreadsheet sync warning:', err);
     });
@@ -121,6 +193,10 @@ export default function App() {
     const activePenilaianGasUrl = db.config.penilaian_apps_script_url;
     penilaianService.syncFromGAS(activePenilaianGasUrl).catch((err) => {
       console.warn('Initial penilaian spreadsheet sync warning:', err);
+    });
+
+    eflyerService.fetchSpreadsheetReports().catch((err) => {
+      console.warn('Initial eflyer spreadsheet sync warning:', err);
     });
 
     return unsubscribe;
@@ -144,6 +220,7 @@ export default function App() {
   const teachers = dbService.getTeachers();
 
   const isAdmin = isAdminOrKepsek(currentUser, db.config);
+  const isWakasek = isWakasekRole(currentUser, db.config);
   const hasDataGuruAccess = canAccessDataGuru(currentUser, db.config);
   const hasRekomendasiAccess = canAccessRekomendasi(currentUser, db.config);
   const isTendikOrOB = isTendikOrOBRole(currentUser);
@@ -211,6 +288,17 @@ export default function App() {
       ? 'beranda'
       : currentTab;
 
+  const hasMobileBottomNav =
+    effectiveTab === 'beranda' ||
+    effectiveTab === 'kaldik' ||
+    effectiveTab === 'usulan' ||
+    effectiveTab === 'ketidakhadiran' ||
+    effectiveTab === 'piket' ||
+    effectiveTab === 'eflayer' ||
+    effectiveTab === 'perangkat' ||
+    effectiveTab === 'nilai-murid' ||
+    effectiveTab === 'penilaian';
+
   return (
     <div className="min-h-screen bg-slate-50 flex antialiased text-slate-900 selection:bg-blue-600 selection:text-white overflow-x-hidden">
       {/* Sidebar: Fixed on left with smooth collapse / expand and mobile drawer */}
@@ -221,6 +309,10 @@ export default function App() {
           setEflayerTabRequest(null);
           setPerangkatFocusNonce(0);
           setPiketTabRequest(null);
+          setKaldikAddNonce(0);
+          setUsulanFormNonce(0);
+          setNilaiViewModeRequest(null);
+          setPenilaianTabRequest(null);
           if (!hasDataGuruAccess && tab === 'data-guru') {
             setCurrentTab('beranda');
           } else if (!hasRekomendasiAccess && tab === 'rekomendasi') {
@@ -282,6 +374,10 @@ export default function App() {
                 setEflayerTabRequest(null);
                 setPerangkatFocusNonce(0);
                 setPiketTabRequest(null);
+                setKaldikAddNonce(0);
+                setUsulanFormNonce(0);
+                setNilaiViewModeRequest(null);
+                setPenilaianTabRequest(null);
                 if (!hasDataGuruAccess && tab === 'data-guru') {
                   setCurrentTab('beranda');
                 } else if (!hasRekomendasiAccess && tab === 'rekomendasi') {
@@ -356,6 +452,7 @@ export default function App() {
               currentUser={currentUser}
               config={db.config}
               events={db.events}
+              openAddNonce={kaldikAddNonce}
             />
           )}
 
@@ -363,6 +460,7 @@ export default function App() {
             <UsulanView
               currentUser={currentUser}
               usulanList={db.usulanList}
+              openFormNonce={usulanFormNonce}
             />
           )}
 
@@ -371,6 +469,8 @@ export default function App() {
               currentUser={currentUser}
               config={db.config}
               allTeachers={teachers}
+              requestedViewMode={nilaiViewModeRequest}
+              onViewModeChange={setNilaiActiveMode}
               onOpenPenilaianSettings={isAdmin ? () => {
                 setDbManagerSection('penilaian');
                 setCurrentTab('db-manager');
@@ -384,6 +484,7 @@ export default function App() {
               db={db}
               config={db.config}
               requestedTab={eflayerTabRequest}
+              onActiveTabChange={setEflayerActiveTab}
               onOpenEflyerSettings={isAdmin ? () => {
                 setDbManagerSection('eflayer');
                 setCurrentTab('db-manager');
@@ -398,6 +499,7 @@ export default function App() {
               allTeachers={teachers}
               ketidakhadiranList={db.ketidakhadiranList || []}
               requestedTab={ketidakhadiranTabRequest}
+              onActiveTabChange={setKetidakhadiranActiveTab}
             />
           )}
 
@@ -408,6 +510,7 @@ export default function App() {
               allTeachers={teachers}
               piketList={db.piketList || []}
               requestedTab={piketTabRequest}
+              onActiveTabChange={setPiketActiveTab}
             />
           )}
 
@@ -416,6 +519,8 @@ export default function App() {
               currentUser={currentUser}
               config={db.config}
               allTeachers={teachers}
+              requestedTab={penilaianTabRequest}
+              onActiveTabChange={setPenilaianActiveTab}
               onOpenPenilaianSettings={isAdmin ? () => {
                 setDbManagerSection('penilaian');
                 setCurrentTab('db-manager');
@@ -432,6 +537,11 @@ export default function App() {
                 try {
                   localStorage.setItem('portal_guru_penilaian_subtab', 'ai-pkg');
                 } catch {}
+                setPenilaianActiveTab('ai-pkg');
+                setPenilaianTabRequest((prev) => ({
+                  tab: 'ai-pkg',
+                  nonce: (prev?.nonce ?? 0) + 1,
+                }));
                 setCurrentTab('penilaian');
               }}
               onOpenPenilaianSettings={isAdmin ? () => {
@@ -471,7 +581,11 @@ export default function App() {
         </main>
 
         {/* Global Footer */}
-        <footer className="no-print mt-auto py-5 px-4 sm:px-6 lg:px-8 border-t border-slate-200/80 text-xs text-slate-500 bg-white/60">
+        <footer
+          className={`no-print mt-auto pt-5 px-4 sm:px-6 lg:px-8 border-t border-slate-200/80 text-xs text-slate-500 bg-white/60 ${
+            hasMobileBottomNav ? 'pb-24 lg:pb-5' : 'pb-5'
+          }`}
+        >
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
             <div className="space-y-0.5">
               <p>
@@ -592,6 +706,105 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* Mobile Fixed Bottom Contextual Shortcut Navigation */}
+      <MobileBottomNav
+        activeMainTab={effectiveTab}
+        isAdmin={isAdmin}
+        isWakasek={isWakasek}
+        onOpenPiket={() => {
+          try {
+            localStorage.setItem('portal_guru_piket_subtab', 'kehadiran');
+          } catch {}
+          setPiketActiveTab('kehadiran');
+          setPiketTabRequest((prev) => ({
+            tab: 'kehadiran',
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+          setCurrentTab('piket');
+        }}
+        onOpenPerizinan={() => {
+          try {
+            localStorage.setItem('portal_guru_ketidakhadiran_subtab', 'form');
+          } catch {}
+          setKetidakhadiranActiveTab('form');
+          setKetidakhadiranTabRequest((prev) => ({
+            tab: 'form',
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+          setCurrentTab('ketidakhadiran');
+        }}
+        onOpenEflayer={() => {
+          try {
+            localStorage.setItem('portal_guru_eflayer_subtab', 'form');
+          } catch {}
+          setEflayerActiveTab('form');
+          setEflayerTabRequest((prev) => ({
+            tab: 'form',
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+          setCurrentTab('eflayer');
+        }}
+        onOpenKaldik={() => {
+          setKaldikAddNonce(0);
+          setCurrentTab('kaldik');
+        }}
+        onOpenKaldikAdd={() => {
+          setKaldikAddNonce((prev) => prev + 1);
+        }}
+        onOpenUsulanForm={() => {
+          setUsulanFormNonce((prev) => prev + 1);
+        }}
+        ketidakhadiranTab={ketidakhadiranActiveTab}
+        onSelectKetidakhadiranTab={(tab) => {
+          setKetidakhadiranActiveTab(tab);
+          setKetidakhadiranTabRequest((prev) => ({
+            tab,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
+        piketTab={piketActiveTab}
+        onSelectPiketTab={(tab) => {
+          setPiketActiveTab(tab);
+          setPiketTabRequest((prev) => ({
+            tab,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
+        eflayerTab={eflayerActiveTab}
+        onSelectEflayerTab={(tab) => {
+          setEflayerActiveTab(tab);
+          setEflayerTabRequest((prev) => ({
+            tab,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
+        onOpenPerangkatLaporan={() => {
+          if (hasDataGuruAccess) {
+            setCurrentTab('report-print');
+          } else {
+            document.getElementById('perangkat-progress-section')?.scrollIntoView({
+              behavior: 'smooth',
+              block: 'start',
+            });
+          }
+        }}
+        nilaiMode={nilaiActiveMode}
+        onSelectNilaiMode={(mode) => {
+          setNilaiActiveMode(mode);
+          setNilaiViewModeRequest((prev) => ({
+            mode,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
+        penilaianTab={penilaianActiveTab}
+        onSelectPenilaianTab={(tab) => {
+          setPenilaianActiveTab(tab);
+          setPenilaianTabRequest((prev) => ({
+            tab,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+        }}
+      />
       {/* Floating PWA Install Button (Auto-hides if installed) */}
       <PWAInstallButton variant="floating" />
     </div>

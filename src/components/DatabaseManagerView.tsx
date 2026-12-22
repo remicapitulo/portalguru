@@ -378,7 +378,7 @@ export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
     setIsSyncing(true);
     setSyncFeedback(null);
     try {
-      const res = await spreadsheetService.fetchSettings();
+      const res = await spreadsheetService.fetchSettings({ force: true });
       if (res && res.success && res.data) {
         dbService.updateConfig(res.data);
         setSyncFeedback({
@@ -405,7 +405,7 @@ export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
   const handleSyncNow = async () => {
     setIsSyncing(true);
     setSyncFeedback(null);
-    const result = await spreadsheetService.syncAll();
+    const result = await spreadsheetService.syncAll({ force: true });
     setIsSyncing(false);
     setSyncFeedback({ success: result.success, msg: result.message });
     setTimeout(() => setSyncFeedback(null), 5000);
@@ -467,7 +467,7 @@ export const DatabaseManagerView: React.FC<DatabaseManagerViewProps> = ({
     setSyncFeedback(null);
     try {
       const targetUrl = penilaianAppsScriptUrl.trim() || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
-      const res = await penilaianService.syncFromGAS(targetUrl);
+      const res = await penilaianService.syncFromGAS(targetUrl, { force: true });
       setSyncFeedback({
         success: res.success,
         msg: res.success

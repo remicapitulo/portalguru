@@ -22,7 +22,12 @@ class GoogleSpreadsheetService {
   private readCache = new Map<string, { data: any; timestamp: number }>();
   private inFlightRequests = new Map<string, Promise<any>>();
   private inFlightSyncAll: Promise<{ success: boolean; message: string }> | null = null;
+  private syncedAllThisSession = false;
   private readonly defaultTtlMs = 45_000;
+
+  public hasSyncedAllThisSession(): boolean {
+    return this.syncedAllThisSession;
+  }
 
   private getApiUrl(): string {
     const config = dbService.getConfig();
@@ -213,6 +218,9 @@ class GoogleSpreadsheetService {
 
   // 6. Complete Sync: Attempts unified action=getAll (1 request), falling back cleanly to 5 parallel calls for legacy GAS
   public async syncAll(options?: FetchOptions): Promise<{ success: boolean; message: string }> {
+    if (!options?.force && this.syncedAllThisSession) {
+      return { success: true, message: 'Data sudah disinkronisasi pada sesi ini.' };
+    }
     if (!options?.force && this.inFlightSyncAll) {
       return this.inFlightSyncAll;
     }
@@ -461,6 +469,7 @@ class GoogleSpreadsheetService {
       }
 
       if (hasSuccess) {
+        this.syncedAllThisSession = true;
         dbService.updateSyncStatus('connected', 'Tersinkronisasi dengan Google Spreadsheet');
         return {
           success: true,

@@ -40,14 +40,138 @@ export type NavItem =
   | 'data-guru'
   | 'db-manager';
 
-interface MenuItemConfig {
-  id?: NavItem;
+export interface MenuItemConfig {
+  id: NavItem;
   label: string;
   shortLabel: string;
   icon: React.ReactNode;
+  mobileIcon: React.ReactNode;
   externalUrl?: string;
   badge?: string;
   badgeColor?: string;
+}
+
+export const SIDEBAR_MENU_ITEMS: MenuItemConfig[] = [
+  {
+    id: 'beranda',
+    label: 'Beranda Portal',
+    shortLabel: 'Beranda',
+    icon: <Home className="w-5 h-5 shrink-0" />,
+    mobileIcon: <Home className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'kaldik',
+    label: 'Kalender Pendidikan',
+    shortLabel: 'Kaldik',
+    icon: <CalendarDays className="w-5 h-5 text-sky-400 shrink-0" />,
+    mobileIcon: <CalendarDays className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'usulan',
+    label: 'Suara Guru & Aspirasi',
+    shortLabel: 'Aspirasi',
+    icon: <Lightbulb className="w-5 h-5 text-amber-400 shrink-0" />,
+    mobileIcon: <Lightbulb className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'ketidakhadiran',
+    label: 'Ketidakhadiran',
+    shortLabel: 'Perizinan',
+    icon: <CalendarX className="w-5 h-5 text-rose-400 shrink-0" />,
+    mobileIcon: <CalendarX className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'piket',
+    label: 'Piket Penyambutan',
+    shortLabel: 'Piket',
+    icon: <MapPin className="w-5 h-5 text-emerald-400 shrink-0" />,
+    mobileIcon: <MapPin className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'eflayer',
+    label: 'Update Eflayer',
+    shortLabel: 'Eflayer',
+    icon: <Share2 className="w-5 h-5 text-fuchsia-400 shrink-0" />,
+    mobileIcon: <Share2 className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'perangkat',
+    label: 'Perangkat Pembelajaran',
+    shortLabel: 'Perangkat',
+    icon: <FileCheck2 className="w-5 h-5 text-pink-400 shrink-0" />,
+    mobileIcon: <FileCheck2 className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'nilai-murid',
+    label: 'Nilai Mapel',
+    shortLabel: 'Nilai',
+    icon: <BarChart3 className="w-5 h-5 text-teal-400 shrink-0" />,
+    mobileIcon: <BarChart3 className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'penilaian',
+    label: 'Penilaian Kinerja',
+    shortLabel: 'Kinerja',
+    icon: <Award className="w-5 h-5 text-purple-400 shrink-0" />,
+    mobileIcon: <Award className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'rekomendasi',
+    label: 'Rekomendasi',
+    shortLabel: 'Rekomendasi',
+    icon: <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />,
+    mobileIcon: <Sparkles className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'data-guru',
+    label: 'Data Guru & Rekap',
+    shortLabel: 'Data Guru',
+    icon: <Users className="w-5 h-5 text-indigo-400 shrink-0" />,
+    mobileIcon: <Users className="w-4 h-4 shrink-0" />,
+  },
+  {
+    id: 'db-manager',
+    label: 'Pengaturan',
+    shortLabel: 'Pengaturan',
+    icon: <Settings className="w-5 h-5 text-emerald-400 shrink-0" />,
+    mobileIcon: <Settings className="w-4 h-4 shrink-0" />,
+  },
+];
+
+export function getVisibleMenuItems(options: {
+  role?: string;
+  canAccessDataGuru?: boolean;
+  canAccessRekomendasi?: boolean;
+}): MenuItemConfig[] {
+  const role = options.role || 'Guru';
+  const isAdmin = isAdminOrKepsek({ role });
+  const hasDataGuruAccess = options.canAccessDataGuru ?? checkCanAccessDataGuru({ role });
+  const hasRekomendasiAccess = options.canAccessRekomendasi ?? checkCanAccessRekomendasi({ role });
+  const isTendikOrOB = isTendikOrOBRole({ role });
+
+  return SIDEBAR_MENU_ITEMS.filter((item) => {
+    if (item.id === 'data-guru') {
+      return hasDataGuruAccess;
+    }
+    if (item.id === 'rekomendasi') {
+      return hasRekomendasiAccess;
+    }
+    if (item.id === 'db-manager') {
+      return isAdmin;
+    }
+    if (isTendikOrOB) {
+      return (
+        item.id === 'beranda' ||
+        item.id === 'kaldik' ||
+        item.id === 'usulan' ||
+        item.id === 'eflayer' ||
+        item.id === 'ketidakhadiran' ||
+        item.id === 'piket' ||
+        item.id === 'penilaian'
+      );
+    }
+    return true;
+  });
 }
 
 interface SidebarProps {
@@ -79,120 +203,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   logoUrl,
   schoolName,
 }) => {
-  const menuItems: MenuItemConfig[] = [
-    {
-      id: 'beranda',
-      label: 'Beranda Portal',
-      shortLabel: 'Beranda',
-      icon: <Home className="w-5 h-5 shrink-0" />,
-    },
-    {
-      id: 'kaldik',
-      label: 'Kalender Pendidikan',
-      shortLabel: 'Kaldik',
-      icon: <CalendarDays className="w-5 h-5 text-sky-400 shrink-0" />,
-    },
-    {
-      id: 'usulan',
-      label: 'Suara Guru & Aspirasi',
-      shortLabel: 'Aspirasi',
-      icon: <Lightbulb className="w-5 h-5 text-amber-400 shrink-0" />,
-    },
-    {
-      id: 'ketidakhadiran',
-      label: 'Ketidakhadiran',
-      shortLabel: 'Ketidakhadiran',
-      icon: <CalendarX className="w-5 h-5 text-rose-400 shrink-0" />,
-    },
-    {
-      id: 'piket',
-      label: 'Piket Penyambutan',
-      shortLabel: 'Piket',
-      icon: <MapPin className="w-5 h-5 text-emerald-400 shrink-0" />,
-    },
-    {
-      id: 'eflayer',
-      label: 'Update Eflayer',
-      shortLabel: 'Eflayer',
-      icon: <Share2 className="w-5 h-5 text-fuchsia-400 shrink-0" />,
-    },
-    {
-      id: 'perangkat',
-      label: 'Perangkat Pembelajaran',
-      shortLabel: 'Perangkat',
-      icon: <FileCheck2 className="w-5 h-5 text-pink-400 shrink-0" />,
-    },
-    {
-      id: 'nilai-murid',
-      label: 'Nilai Mapel',
-      shortLabel: 'Nilai Mapel',
-      icon: <BarChart3 className="w-5 h-5 text-teal-400 shrink-0" />,
-    },
-    {
-      id: 'penilaian',
-      label: 'Penilaian Kinerja',
-      shortLabel: 'Kinerja',
-      icon: <Award className="w-5 h-5 text-purple-400 shrink-0" />,
-    },
-    {
-      id: 'rekomendasi',
-      label: 'Rekomendasi',
-      shortLabel: 'Rekomendasi',
-      icon: <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />,
-    },
-    {
-      id: 'data-guru',
-      label: 'Data Guru & Rekap',
-      shortLabel: 'Data Guru',
-      icon: <Users className="w-5 h-5 text-indigo-400 shrink-0" />,
-    },
-    {
-      id: 'db-manager',
-      label: 'Pengaturan',
-      shortLabel: 'Pengaturan',
-      icon: <Settings className="w-5 h-5 text-emerald-400 shrink-0" />,
-    },
-  ];
-
-  const isAdmin = isAdminOrKepsek({ role });
-  const hasDataGuruAccess = canAccessDataGuruProp ?? checkCanAccessDataGuru({ role });
-  const hasRekomendasiAccess = canAccessRekomendasiProp ?? checkCanAccessRekomendasi({ role });
-
-  // Role: Tendik & OB hanya memiliki akses ke 6 menu:
-  // Beranda, Kalender Pendidikan, Suara Guru, Update Eflayer, Daftar Ketidakhadiran, Penilaian Kinerja
-  const isTendikOrOB = isTendikOrOBRole({ role });
-
-  const visibleMenuItems = menuItems.filter((item) => {
-    // 1. Data Guru & Rekap: Untuk Administrator, Kepala Sekolah, dan Wakasek
-    if (item.id === 'data-guru') {
-      return hasDataGuruAccess;
-    }
-
-    // 1b. Rekomendasi 5 Pakar: Hanya untuk Administrator, Kepala Sekolah, dan Wakasek
-    if (item.id === 'rekomendasi') {
-      return hasRekomendasiAccess;
-    }
-
-    // 2. Pengaturan: Hanya untuk Administrator / Kepala Sekolah
-    if (item.id === 'db-manager') {
-      return isAdmin;
-    }
-
-    // 2. Role Tendik dan OB: Dibatasi hanya pada 7 menu yang ditentukan
-    if (isTendikOrOB) {
-      return (
-        item.id === 'beranda' ||
-        item.id === 'kaldik' ||
-        item.id === 'usulan' ||
-        item.id === 'eflayer' ||
-        item.id === 'ketidakhadiran' ||
-        item.id === 'piket' ||
-        item.id === 'penilaian'
-      );
-    }
-
-    // 3. Role Guru / Default: Memiliki akses ke Beranda, Perangkat, Kaldik, Usulan, Nilai Murid, Eflayer, Ketidakhadiran, Penilaian
-    return true;
+  const visibleMenuItems = getVisibleMenuItems({
+    role,
+    canAccessDataGuru: canAccessDataGuruProp,
+    canAccessRekomendasi: canAccessRekomendasiProp,
   });
 
   const showCollapsed = isCollapsed && !isOpen;

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { Award, Users, CheckCircle2, AlertCircle, Check, Info, ShieldCheck, Lock } from 'lucide-react';
 import { User, SchoolConfig, SemesterType } from '../../types';
 import {
@@ -7,6 +7,7 @@ import {
   INDIKATOR_PENILAIAN,
   SKOR_OPTIONS,
   SKOR_LABELS,
+  isMatchingTeacherIdentity,
 } from '../../db/penilaianService';
 
 interface PenilaianRekanTabProps {
@@ -33,12 +34,23 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
   onDataUpdated,
 }) => {
   const teachersList = useMemo(() => {
-    return allTeachers.filter(
-      (t) => t.nip !== 'admin' && t.nama && t.nama.trim().length > 2
-    );
+    return allTeachers.filter((t) => {
+      const cleanNip = String(t.nip || '').trim().toLowerCase();
+      const cleanRole = String(t.role || '').trim().toLowerCase();
+      return cleanNip !== '' && cleanNip !== 'admin' && cleanRole !== 'administrator' && t.nama && t.nama.trim().length > 2;
+    });
   }, [allTeachers]);
 
-  // Target guru yang dinilai: Rekan sejawat (Kepala Sekolah TIDAK diikutsertakan)
+  const resolvedCurrentUser = useMemo(() => {
+    if (!currentUser) return null;
+    return (
+      allTeachers.find((t) =>
+        isMatchingTeacherIdentity(t.nip, currentUser, currentUser.nip_aliases)
+      ) || currentUser
+    );
+  }, [allTeachers, currentUser]);
+
+  // Target guru yang dinilai: Rekan sejawat (Kepala Sekolah dan Admin TIDAK diikutsertakan)
   const targetTeachersList = useMemo(() => {
     // 1. Ambil seluruh rekan guru yang dinilai; Kepala Sekolah TIDAK diikutsertakan dalam penilaian antar rekan
     const list = teachersList.filter((t) => {
@@ -46,13 +58,25 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
       return true;
     });
 
-    // 2. Guru yang sedang login (jika bukan kepala sekolah) diizinkan menilai diri sendiri
-    if (currentUser && !penilaianService.isHeadmaster(currentUser, config)) {
-      const exists = list.some((t) => t.nip === currentUser.nip);
-      if (!exists && currentUser.nip && currentUser.nama) {
-        list.unshift(currentUser);
+    // 2. Guru yang sedang login (jika bukan kepala sekolah & bukan admin) diizinkan menilai diri sendiri
+    const currentNipClean = String(resolvedCurrentUser?.nip || '').trim().toLowerCase();
+    const currentRoleClean = String(resolvedCurrentUser?.role || '').trim().toLowerCase();
+    const isStrictAdminUser = currentNipClean === 'admin' || currentRoleClean === 'administrator';
+
+    if (
+      resolvedCurrentUser &&
+      !isStrictAdminUser &&
+      !penilaianService.isHeadmaster(resolvedCurrentUser, config)
+    ) {
+      const exists = list.some((t) =>
+        isMatchingTeacherIdentity(t.nip, resolvedCurrentUser, resolvedCurrentUser.nip_aliases)
+      );
+      if (!exists && resolvedCurrentUser.nip && resolvedCurrentUser.nama) {
+        list.unshift(resolvedCurrentUser);
       } else {
-        const selfIndex = list.findIndex((t) => t.nip === currentUser.nip);
+        const selfIndex = list.findIndex((t) =>
+          isMatchingTeacherIdentity(t.nip, resolvedCurrentUser, resolvedCurrentUser.nip_aliases)
+        );
         if (selfIndex > 0) {
           const [self] = list.splice(selfIndex, 1);
           list.unshift(self);
@@ -60,8 +84,14 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
       }
     }
 
-    return list;
-  }, [teachersList, currentUser, config]);
+    const seenNips = new Set<string>();
+    return list.filter((t) => {
+      const key = String(t.nip || '').trim().toLowerCase();
+      if (!key || key === 'admin' || seenNips.has(key)) return false;
+      seenNips.add(key);
+      return true;
+    });
+  }, [teachersList, resolvedCurrentUser, config]);
 
   const [evaluatorRole, setEvaluatorRole] = useState<'guru' | 'kepala_sekolah'>(
     isAdmin ? 'kepala_sekolah' : 'guru'
@@ -82,6 +112,7 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
   const [scores, setScores] = useState<PenilaianScores>(EMPTY_SCORES);
   const [catatan, setCatatan] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -91,16 +122,28 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
   }, [refreshTrigger]);
 
   const userEvaluatedNips = useMemo(() => {
-    if (!currentUser) return new Set<string>();
+    if (!resolvedCurrentUser) return new Set<string>();
     const evaluated = allReviews.filter(
       (r) =>
-        r.penilai_nip === currentUser.nip &&
+        isMatchingTeacherIdentity(
+          r.penilai_nip,
+          resolvedCurrentUser,
+          resolvedCurrentUser.nip_aliases
+        ) &&
         r.penilai_role === evaluatorRole &&
-        r.tahun_ajaran === academicYear &&
-        r.semester === semester
+        String(r.tahun_ajaran || '').trim() === String(academicYear || '').trim() &&
+        String(r.semester || '').trim().toLowerCase() ===
+          String(semester || '').trim().toLowerCase()
     );
-    return new Set(evaluated.map((r) => r.target_nip));
-  }, [allReviews, currentUser, evaluatorRole, academicYear, semester]);
+    const evaluatedSet = new Set<string>();
+    evaluated.forEach((r) => {
+      const matchedTarget = targetTeachersList.find((t) =>
+        isMatchingTeacherIdentity(r.target_nip, t, t.nip_aliases)
+      );
+      evaluatedSet.add(matchedTarget ? matchedTarget.nip : r.target_nip);
+    });
+    return evaluatedSet;
+  }, [allReviews, resolvedCurrentUser, evaluatorRole, academicYear, semester, targetTeachersList]);
 
   const selectedTargetTeacher = useMemo(() => {
     return targetTeachersList.find((t) => t.nip === targetTeacherNip) || null;
@@ -143,6 +186,7 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     if (!currentUser) {
       setSaveError('Anda harus login terlebih dahulu.');
       return;
@@ -156,6 +200,7 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setSaveError(null);
     setSaveSuccess(null);
@@ -180,7 +225,14 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
         ? ' serta otomatis tersimpan ke Google Spreadsheet.'
         : '.';
 
-      const isSelf = currentUser && selectedTargetTeacher.nip === currentUser.nip;
+      const isSelf = Boolean(
+        resolvedCurrentUser &&
+          isMatchingTeacherIdentity(
+            selectedTargetTeacher.nip,
+            resolvedCurrentUser,
+            resolvedCurrentUser.nip_aliases
+          )
+      );
       const targetLabel = isSelf ? 'mandiri (diri sendiri)' : selectedTargetTeacher.nama;
 
       setSaveSuccess(
@@ -194,6 +246,7 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
     } catch (err: any) {
       setSaveError(err.message || 'Gagal menyimpan penilaian.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -260,12 +313,16 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
               <label className="block text-xs font-bold text-slate-700">
                 Nama Guru yang Dinilai <span className="text-rose-500">*</span>
               </label>
-              {currentUser && !penilaianService.isHeadmaster(currentUser, config) && (
+              {resolvedCurrentUser && !penilaianService.isHeadmaster(resolvedCurrentUser, config) && (
                 <button
                   type="button"
-                  onClick={() => handleSelectTarget(currentUser.nip)}
+                  onClick={() => handleSelectTarget(resolvedCurrentUser.nip)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex items-center gap-1.5 cursor-pointer border ${
-                    targetTeacherNip === currentUser.nip
+                    isMatchingTeacherIdentity(
+                      targetTeacherNip,
+                      resolvedCurrentUser,
+                      resolvedCurrentUser.nip_aliases
+                    )
                       ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
                       : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
                   }`}
@@ -281,10 +338,17 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
               onChange={(e) => handleSelectTarget(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:border-purple-600 outline-none transition cursor-pointer"
             >
-              <option value="">-- Pilih Rekan Guru {currentUser && !penilaianService.isHeadmaster(currentUser, config) ? '/ Diri Sendiri' : ''} --</option>
+              <option value="">-- Pilih Rekan Guru {resolvedCurrentUser && !penilaianService.isHeadmaster(resolvedCurrentUser, config) ? '/ Diri Sendiri' : ''} --</option>
               {targetTeachersList.map((t) => {
                 const isEvaluated = userEvaluatedNips.has(t.nip);
-                const isSelf = currentUser && t.nip === currentUser.nip;
+                const isSelf = Boolean(
+                  resolvedCurrentUser &&
+                    isMatchingTeacherIdentity(
+                      t.nip,
+                      resolvedCurrentUser,
+                      resolvedCurrentUser.nip_aliases
+                    )
+                );
                 return (
                   <option key={t.nip} value={t.nip}>
                     {isEvaluated ? '✓ [Sudah Dinilai] ' : '○ [Belum Dinilai] '}
@@ -320,7 +384,14 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
             {targetTeachersList.map((t) => {
               const isEvaluated = userEvaluatedNips.has(t.nip);
               const isSelected = targetTeacherNip === t.nip;
-              const isSelf = currentUser && t.nip === currentUser.nip;
+              const isSelf = Boolean(
+                resolvedCurrentUser &&
+                  isMatchingTeacherIdentity(
+                    t.nip,
+                    resolvedCurrentUser,
+                    resolvedCurrentUser.nip_aliases
+                  )
+              );
               return (
                 <button
                   type="button"
@@ -352,7 +423,13 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
       </div>
 
       {/* Banner Khusus Penilaian Diri Sendiri */}
-      {selectedTargetTeacher && currentUser && selectedTargetTeacher.nip === currentUser.nip && (
+      {selectedTargetTeacher &&
+        resolvedCurrentUser &&
+        isMatchingTeacherIdentity(
+          selectedTargetTeacher.nip,
+          resolvedCurrentUser,
+          resolvedCurrentUser.nip_aliases
+        ) && (
         <div className="p-4 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-300 rounded-2xl text-xs text-amber-950 flex items-start gap-3 shadow-xs animate-in fade-in">
           <span className="text-xl text-amber-600 mt-0.5">★</span>
           <div className="space-y-1">
@@ -390,7 +467,12 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
                       <span>{selectedTargetTeacher.nama}</span>
                       <span className="text-rose-500 font-black">*</span>
                     </h3>
-                    {currentUser && selectedTargetTeacher.nip === currentUser.nip && (
+                    {resolvedCurrentUser &&
+                      isMatchingTeacherIdentity(
+                        selectedTargetTeacher.nip,
+                        resolvedCurrentUser,
+                        resolvedCurrentUser.nip_aliases
+                      ) && (
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1">
                         <span>★</span>
                         <span>Penilaian Diri Sendiri (Self-Assessment)</span>
@@ -400,7 +482,12 @@ export const PenilaianRekanTab: React.FC<PenilaianRekanTabProps> = ({
                   <p className="text-xs text-slate-500 mt-0.5">
                     Mapel: <strong className="text-slate-700">{selectedTargetTeacher.mapel || 'Guru'}</strong> • NIP: {selectedTargetTeacher.nip}
                   </p>
-                  {currentUser && selectedTargetTeacher.nip === currentUser.nip && (
+                  {resolvedCurrentUser &&
+                    isMatchingTeacherIdentity(
+                      selectedTargetTeacher.nip,
+                      resolvedCurrentUser,
+                      resolvedCurrentUser.nip_aliases
+                    ) && (
                     <p className="text-[11px] text-amber-900 mt-1.5 font-medium bg-amber-50/90 px-3 py-1.5 rounded-xl border border-amber-200 inline-block">
                       ★ <strong>Refleksi Mandiri</strong>: Anda sedang mengisi evaluasi diri sendiri terhadap 8 indikator sikap, etika, dan keteladanan.
                     </p>

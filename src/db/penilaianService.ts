@@ -108,6 +108,9 @@ export interface RaporDiktendikItem {
     dandanan: number;
     ketaatan_tugas: number;
     rataRata: number;
+    peerAvg?: number;
+    headmasterAvg?: number | null;
+    hasHeadmasterReview?: boolean;
   };
   peerReviewCount: number;
   jumlah: number;
@@ -241,6 +244,96 @@ export const SKOR_LABELS: Record<number, { label: string; badge: string; color: 
   100: { label: 'Sangat Baik / Unggul', badge: '100 Poin', color: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
 };
 
+export function normalizePenilaianNip(value?: string | null): string {
+  return String(value || '')
+    .replace(/^T-|^USR-/i, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function getTeacherNipVariants(
+  teacherOrNip: Pick<User, 'nip' | 'id' | 'nip_aliases'> | string | undefined | null,
+  extraAliases?: string[]
+): string[] {
+  if (!teacherOrNip) return [];
+  const rawList =
+    typeof teacherOrNip === 'string'
+      ? [teacherOrNip, ...(extraAliases || [])]
+      : [teacherOrNip.nip, teacherOrNip.id, ...(teacherOrNip.nip_aliases || []), ...(extraAliases || [])];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    const norm = normalizePenilaianNip(item);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+export function isMatchingTeacherIdentity(
+  nipOrId: string | undefined | null,
+  teacherOrNip: Pick<User, 'nip' | 'id' | 'nip_aliases'> | string | undefined | null,
+  extraAliases?: string[]
+): boolean {
+  const candidate = normalizePenilaianNip(nipOrId);
+  if (!candidate) return false;
+  const variants = getTeacherNipVariants(teacherOrNip, extraAliases);
+  if (variants.includes(candidate)) return true;
+  const candidateCompact = candidate.replace(/[.\-\s_]+/g, '');
+  if (candidateCompact.length >= 5) {
+    return variants.some((v) => v.replace(/[.\-\s_]+/g, '') === candidateCompact);
+  }
+  return false;
+}
+
+export function calculateAverageFilledScores(values: Array<number | null | undefined>): number {
+  const valid = values
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  if (valid.length === 0) return 0;
+  const sum = valid.reduce((a, b) => a + b, 0);
+  return Math.round((sum / valid.length) * 10) / 10;
+}
+
+export function getEflyerYearForPeriod(academicYear?: string, semester?: string): number {
+  const m = String(academicYear || '').match(/(\d{4})\s*\/\s*(\d{4})/);
+  if (m) {
+    const startYear = Number(m[1]);
+    const endYear = Number(m[2]);
+    if (String(semester || '').toLowerCase().includes('2')) {
+      return endYear;
+    }
+    return startYear;
+  }
+  const single = String(academicYear || '').match(/(\d{4})/);
+  if (single) return Number(single[1]);
+  return new Date().getFullYear();
+}
+
+export function determineRaporKategori(rataRata: number): {
+  kategori: 'A' | 'B+' | 'B' | 'C' | 'D';
+  kategoriLabel: string;
+} {
+  if (!Number.isFinite(rataRata) || rataRata <= 0) {
+    return { kategori: 'D', kategoriLabel: '-' };
+  }
+  if (rataRata >= 91) {
+    return { kategori: 'A', kategoriLabel: 'Amat Baik (A)' };
+  }
+  if (rataRata >= 86) {
+    return { kategori: 'B+', kategoriLabel: 'Baik Sekali (B+)' };
+  }
+  if (rataRata >= 81) {
+    return { kategori: 'B', kategoriLabel: 'Baik (B)' };
+  }
+  if (rataRata >= 71) {
+    return { kategori: 'C', kategoriLabel: 'Cukup (C)' };
+  }
+  return { kategori: 'D', kategoriLabel: 'Perlu Pembinaan (D)' };
+}
+
 export const GAS_SCRIPT_CODE = `/**
  * =========================================================================
  * GOOGLE APPS SCRIPT - SISTEM PENILAIAN KINERJA DIKTENDIK LENGKAP
@@ -275,6 +368,21 @@ export const GAS_SCRIPT_CODE = `/**
 
 const SPREADSHEET_ID = "1qVFbc3xC7jpQtZYmR-pfBQGuSa-OSxYZgfbYT-hToXU";
 
+function normNip(v) {
+  return String(v || "").replace(/^T-|^USR-/i, "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function calcAvgFilled(list) {
+  var valid = [];
+  for (var idx = 0; idx < list.length; idx++) {
+    var n = Number(list[idx]);
+    if (isFinite(n) && n > 0) valid.push(n);
+  }
+  if (valid.length === 0) return 0;
+  var total = valid.reduce(function(a, b) { return a + b; }, 0);
+  return Math.round((total / valid.length) * 10) / 10;
+}
+
 function getSpreadsheet() {
   try {
     if (SPREADSHEET_ID && SPREADSHEET_ID.trim().length > 10) {
@@ -297,7 +405,62 @@ function onOpen() {
       .addSeparator()
       .addItem("2. Petunjuk Integrasi Portal Guru", "menuShowHelp")
       .addItem("3. Uji & Berikan Izin Google Drive", "testDriveAccess")
+      .addSeparator()
+      .addItem("4. Bersihkan Baris Duplikat Penilaian Rekan", "menuDeduplicatePenilaianRekan")
       .addToUi();
+  } catch (e) {}
+}
+
+function menuDeduplicatePenilaianRekan() {
+  var ss = getSpreadsheet();
+  var sheet = getPenilaianSheet(ss);
+  var values = sheet.getDataRange().getValues();
+  if (values.length <= 2) {
+    try {
+      SpreadsheetApp.getUi().alert("Tidak ada baris duplikat untuk dibersihkan.");
+    } catch (e) {}
+    return;
+  }
+
+  var header = values[0];
+  var latestMap = {};
+  var orderKeys = [];
+  var keptRows = [];
+
+  for (var i = 1; i < values.length; i++) {
+    var r = values[i];
+    if (!r[0] && !r[4] && !r[6]) continue;
+    var ta = String(r[1] || "").trim();
+    var sem = String(r[2] || "").trim().toLowerCase();
+    var roleKey = String(r[3] || "").toLowerCase().indexOf("kepala") >= 0 ? "kepala_sekolah" : "guru";
+    var pKey = normNip(r[4]) || String(r[5] || "").trim().toLowerCase();
+    var tKey = normNip(r[6]) || String(r[7] || "").trim().toLowerCase();
+    if (!pKey || !tKey) {
+      keptRows.push(r);
+      continue;
+    }
+    var key = [ta, sem, roleKey, pKey, tKey].join("|");
+    if (!latestMap.hasOwnProperty(key)) {
+      orderKeys.push(key);
+    }
+    latestMap[key] = r;
+  }
+
+  for (var k = 0; k < orderKeys.length; k++) {
+    keptRows.push(latestMap[orderKeys[k]]);
+  }
+
+  var removed = (values.length - 1) - keptRows.length;
+  var output = [header].concat(keptRows);
+  sheet.clearContents();
+  sheet.getRange(1, 1, output.length, header.length).setValues(output);
+
+  try {
+    SpreadsheetApp.getUi().alert(
+      "Pembersihan Selesai",
+      "Berhasil menghapus " + removed + " baris duplikat.\\nTotal data unik tersisa: " + keptRows.length + " baris (menyimpan inputan terbaru).",
+      SpreadsheetApp.getUi().ButtonSet.OK
+    );
   } catch (e) {}
 }
 
@@ -530,17 +693,18 @@ function doPost(e) {
     }
 
     // =========================================================================
-    // ACTION 1: SIMPAN PENILAIAN REKAN (8 INDIKATOR)
+    // ACTION 1: SIMPAN PENILAIAN REKAN (8 INDIKATOR) - UPSERT ANTI-DUPLIKAT
     // =========================================================================
     if (action === "savePenilaian" || data.scores || data.komunikasi_pimpinan) {
       var sheetPenilaian = getPenilaianSheet(ss);
-      var tahunAjaran = data.tahun_ajaran || "2026/2027";
-      var semester = data.semester || "Semester 1";
+      var tahunAjaran = String(data.tahun_ajaran || "2026/2027").trim();
+      var semester = String(data.semester || "Semester 1").trim();
       var peranPenilai = data.penilai_role === "kepala_sekolah" ? "Kepala Sekolah" : "Rekan Guru";
-      var nipPenilai = data.penilai_nip || "-";
-      var namaPenilai = data.penilai_nama || "-";
-      var nipTarget = data.target_nip || "-";
-      var namaTarget = data.target_nama || "-";
+      var roleKey = data.penilai_role === "kepala_sekolah" ? "kepala_sekolah" : "guru";
+      var nipPenilai = String(data.penilai_nip || "-").trim();
+      var namaPenilai = String(data.penilai_nama || "-").trim();
+      var nipTarget = String(data.target_nip || "-").trim();
+      var namaTarget = String(data.target_nama || "-").trim();
 
       var sc = data.scores || {};
       var p1 = Number(data.komunikasi_pimpinan || sc.komunikasi_pimpinan || 0);
@@ -553,15 +717,46 @@ function doPost(e) {
       var p8 = Number(data.dandanan || sc.dandanan || 0);
 
       var scList = [p1, p2, p3, p4, p5, p6, p7, p8];
-      var sum = scList.reduce(function(a, b) { return a + b; }, 0);
-      var rata = Math.round((sum / scList.length) * 10) / 10;
+      var rata = calcAvgFilled(scList);
       var catatan = data.catatan || "";
 
-      sheetPenilaian.appendRow([
+      var rowPenilaian = [
         timestamp, tahunAjaran, semester, peranPenilai,
         nipPenilai, namaPenilai, nipTarget, namaTarget,
         p1, p2, p3, p4, p5, p6, p7, p8, rata, catatan
-      ]);
+      ];
+
+      var lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      try {
+        var rowsP = sheetPenilaian.getDataRange().getValues();
+        var foundPenilaianRow = -1;
+        var normPenilai = normNip(nipPenilai);
+        var normTarget = normNip(nipTarget);
+        if (normPenilai && normTarget) {
+          for (var pi = rowsP.length - 1; pi >= 1; pi--) {
+            var rRole = String(rowsP[pi][3]).toLowerCase().indexOf("kepala") >= 0 ? "kepala_sekolah" : "guru";
+            if (
+              String(rowsP[pi][1]).trim() === tahunAjaran &&
+              String(rowsP[pi][2]).trim().toLowerCase() === semester.toLowerCase() &&
+              rRole === roleKey &&
+              normNip(rowsP[pi][4]) === normPenilai &&
+              normNip(rowsP[pi][6]) === normTarget
+            ) {
+              foundPenilaianRow = pi + 1;
+              break;
+            }
+          }
+        }
+
+        if (foundPenilaianRow > 0) {
+          sheetPenilaian.getRange(foundPenilaianRow, 1, 1, rowPenilaian.length).setValues([rowPenilaian]);
+        } else {
+          sheetPenilaian.appendRow(rowPenilaian);
+        }
+      } finally {
+        lock.releaseLock();
+      }
 
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
@@ -576,20 +771,24 @@ function doPost(e) {
     // =========================================================================
     if (action === "saveSupervisi") {
       var sheetSup = getSupervisiSheet(ss);
-      var tAjaran = data.tahun_ajaran || "2026/2027";
-      var sem = data.semester || "Semester 1";
-      var targetNip = data.target_nip || "-";
-      var targetNama = data.target_nama || "-";
+      var tAjaran = String(data.tahun_ajaran || "2026/2027").trim();
+      var sem = String(data.semester || "Semester 1").trim();
+      var targetNip = String(data.target_nip || "-").trim();
+      var targetNama = String(data.target_nama || "-").trim();
       var kbm = Number(data.kbm) || 0;
       var adm = Number(data.administrasi) || 0;
-      var rataSup = (kbm > 0 || adm > 0) ? Math.round(((kbm + adm) / 2) * 10) / 10 : 0;
+      var rataSup = calcAvgFilled([kbm, adm]);
       var catatanSup = data.catatan || "";
       var penginput = data.updated_by || "Admin";
 
       var rows = sheetSup.getDataRange().getValues();
       var foundRow = -1;
       for (var i = 1; i < rows.length; i++) {
-        if (String(rows[i][1]) === tAjaran && String(rows[i][2]) === sem && String(rows[i][3]) === targetNip) {
+        if (
+          String(rows[i][1]).trim() === tAjaran &&
+          String(rows[i][2]).trim().toLowerCase() === sem.toLowerCase() &&
+          normNip(rows[i][3]) === normNip(targetNip)
+        ) {
           foundRow = i + 1;
           break;
         }
@@ -613,10 +812,10 @@ function doPost(e) {
     // =========================================================================
     if (action === "saveAbsensi") {
       var sheetAbs = getAbsensiSheet(ss);
-      var tAjaranA = data.tahun_ajaran || "2026/2027";
-      var semA = data.semester || "Semester 1";
-      var targetNipA = data.target_nip || "-";
-      var targetNamaA = data.target_nama || "-";
+      var tAjaranA = String(data.tahun_ajaran || "2026/2027").trim();
+      var semA = String(data.semester || "Semester 1").trim();
+      var targetNipA = String(data.target_nip || "-").trim();
+      var targetNamaA = String(data.target_nama || "-").trim();
       var hadir = Number(data.kehadiran) || 0;
       var lambat = Number(data.keterlambatan) || 0;
       var pulang = Number(data.kepulangan) || 0;
@@ -624,16 +823,18 @@ function doPost(e) {
       var flyer = Number(data.share_eflayer) || 0;
 
       var absList = [hadir, lambat, pulang, doa, flyer];
-      var rataAbs = absList.some(function(v) { return v > 0; })
-        ? Math.round((absList.reduce(function(a, b) { return a + b; }, 0) / 5) * 10) / 10
-        : 0;
+      var rataAbs = calcAvgFilled(absList);
       var catatanAbs = data.catatan || "";
       var penginputA = data.updated_by || "Admin";
 
       var rowsA = sheetAbs.getDataRange().getValues();
       var foundRowA = -1;
       for (var j = 1; j < rowsA.length; j++) {
-        if (String(rowsA[j][1]) === tAjaranA && String(rowsA[j][2]) === semA && String(rowsA[j][3]) === targetNipA) {
+        if (
+          String(rowsA[j][1]).trim() === tAjaranA &&
+          String(rowsA[j][2]).trim().toLowerCase() === semA.toLowerCase() &&
+          normNip(rowsA[j][3]) === normNip(targetNipA)
+        ) {
           foundRowA = j + 1;
           break;
         }
@@ -657,25 +858,27 @@ function doPost(e) {
     // =========================================================================
     if (action === "saveYayasan") {
       var sheetYay = getYayasanSheet(ss);
-      var tAjaranY = data.tahun_ajaran || "2026/2027";
-      var semY = data.semester || "Semester 1";
-      var targetNipY = data.target_nip || "-";
-      var targetNamaY = data.target_nama || "-";
+      var tAjaranY = String(data.tahun_ajaran || "2026/2027").trim();
+      var semY = String(data.semester || "Semester 1").trim();
+      var targetNipY = String(data.target_nip || "-").trim();
+      var targetNamaY = String(data.target_nama || "-").trim();
       var milad = Number(data.milad) || 0;
       var talim = Number(data.talim) || 0;
       var sos = Number(data.sosialisasi) || 0;
 
       var yayList = [milad, talim, sos];
-      var rataYay = yayList.some(function(v) { return v > 0; })
-        ? Math.round((yayList.reduce(function(a, b) { return a + b; }, 0) / 3) * 10) / 10
-        : 0;
+      var rataYay = calcAvgFilled(yayList);
       var catatanYay = data.catatan || "";
       var penginputY = data.updated_by || "Admin";
 
       var rowsY = sheetYay.getDataRange().getValues();
       var foundRowY = -1;
       for (var k = 1; k < rowsY.length; k++) {
-        if (String(rowsY[k][1]) === tAjaranY && String(rowsY[k][2]) === semY && String(rowsY[k][3]) === targetNipY) {
+        if (
+          String(rowsY[k][1]).trim() === tAjaranY &&
+          String(rowsY[k][2]).trim().toLowerCase() === semY.toLowerCase() &&
+          normNip(rowsY[k][3]) === normNip(targetNipY)
+        ) {
           foundRowY = k + 1;
           break;
         }
@@ -699,8 +902,8 @@ function doPost(e) {
     // =========================================================================
     if (action === "saveAllRapor" || action === "saveRapor") {
       var sheetRapor = getRaporSheet(ss);
-      var tAjaranR = data.tahun_ajaran || "2026/2027";
-      var semR = data.semester || "Semester 1";
+      var tAjaranR = String(data.tahun_ajaran || "2026/2027").trim();
+      var semR = String(data.semester || "Semester 1").trim();
       var items = data.items || [];
 
       // Jika hanya satu item yang dikirim
@@ -716,9 +919,9 @@ function doPost(e) {
       for (var idx = 0; idx < items.length; idx++) {
         var it = items[idx];
         var teacherObj = it.teacher || {};
-        var nip = String(teacherObj.nip || it.target_nip || it.nip || "");
-        var nama = String(teacherObj.nama || it.target_nama || it.nama || "");
-        var mapel = String(teacherObj.mapel || it.mapel || "Guru");
+        var nip = String(teacherObj.nip || it.target_nip || it.nip || "").trim();
+        var nama = String(teacherObj.nama || it.target_nama || it.nama || "").trim();
+        var mapel = String(teacherObj.mapel || it.mapel || "Guru").trim();
         var nomor = it.no || (idx + 1);
 
         var sup = it.supervisi || {};
@@ -756,13 +959,13 @@ function doPost(e) {
           String(it.catatanYayasan || "-")
         ];
 
-        // Cari baris jika sudah ada
+        // Cari baris jika sudah ada (gunakan normNip agar alias/prefix tetap cocok)
         var existingIndex = -1;
         for (var rowIdx = 1; rowIdx < existingRows.length; rowIdx++) {
           if (
-            String(existingRows[rowIdx][1]) === tAjaranR &&
-            String(existingRows[rowIdx][2]) === semR &&
-            String(existingRows[rowIdx][4]) === nip
+            String(existingRows[rowIdx][1]).trim() === tAjaranR &&
+            String(existingRows[rowIdx][2]).trim().toLowerCase() === semR.toLowerCase() &&
+            normNip(existingRows[rowIdx][4]) === normNip(nip)
           ) {
             existingIndex = rowIdx + 1;
             break;
@@ -1307,36 +1510,76 @@ function doGet(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 1. Data Penilaian Rekan
+    // 1. Data Penilaian Rekan (deduplikasi menjaga entri terbaru per pasangan penilai->target)
     var sheetPenilaian = getPenilaianSheet(ss);
     var rowsP = sheetPenilaian.getDataRange().getValues();
     var dataPenilaian = [];
+    var seenPenilaianMap = {};
     for (var i = 1; i < rowsP.length; i++) {
       var row = rowsP[i];
       if (!row[0] && !row[6]) continue;
-      dataPenilaian.push({
+      var roleParsed = String(row[3]).toLowerCase().indexOf("kepala") >= 0 ? "kepala_sekolah" : "guru";
+      var taParsed = String(row[1]).trim();
+      var semParsed = String(row[2]).trim();
+      var penilaiNipParsed = String(row[4]).trim();
+      var targetNipParsed = String(row[6]).trim();
+      var p1Val = Number(row[8]) || 0;
+      var p2Val = Number(row[9]) || 0;
+      var p3Val = Number(row[10]) || 0;
+      var p4Val = Number(row[11]) || 0;
+      var p5Val = Number(row[12]) || 0;
+      var p6Val = Number(row[13]) || 0;
+      var p7Val = Number(row[14]) || 0;
+      var p8Val = Number(row[15]) || 0;
+      var rataComputed = calcAvgFilled([p1Val, p2Val, p3Val, p4Val, p5Val, p6Val, p7Val, p8Val]);
+      var tglParsed = "";
+      if (row[0] instanceof Date) {
+        tglParsed = Utilities.formatDate(row[0], "Asia/Jakarta", "yyyy-MM-dd");
+      } else {
+        tglParsed = String(row[0] || "").split(" ")[0] || "";
+      }
+      var objP = {
         id: "GAS-" + i,
-        tanggal: String(row[0]).split(" ")[0] || "",
-        tahun_ajaran: String(row[1]),
-        semester: String(row[2]),
-        penilai_role: String(row[3]).toLowerCase().indexOf("kepala") >= 0 ? "kepala_sekolah" : "guru",
-        penilai_nip: String(row[4]),
+        tanggal: tglParsed,
+        tahun_ajaran: taParsed,
+        semester: semParsed,
+        penilai_role: roleParsed,
+        penilai_nip: penilaiNipParsed,
         penilai_nama: String(row[5]),
-        target_nip: String(row[6]),
+        target_nip: targetNipParsed,
         target_nama: String(row[7]),
         scores: {
-          komunikasi_pimpinan: Number(row[8]) || 0,
-          komunikasi_siswa: Number(row[9]) || 0,
-          komunikasi_ortu: Number(row[10]) || 0,
-          komunikasi_sejawat: Number(row[11]) || 0,
-          seragam: Number(row[12]) || 0,
-          adab_pakaian: Number(row[13]) || 0,
-          ketaatan_tugas: Number(row[14]) || 0,
-          dandanan: Number(row[15]) || 0
+          komunikasi_pimpinan: p1Val,
+          komunikasi_siswa: p2Val,
+          komunikasi_ortu: p3Val,
+          komunikasi_sejawat: p4Val,
+          seragam: p5Val,
+          adab_pakaian: p6Val,
+          ketaatan_tugas: p7Val,
+          dandanan: p8Val
         },
-        rata_rata: Number(row[16]) || 0,
+        rata_rata: rataComputed > 0 ? rataComputed : (Number(row[16]) || 0),
         catatan: String(row[17] || "")
-      });
+      };
+      var pKeyParsed = normNip(penilaiNipParsed) || String(row[5] || "").trim().toLowerCase();
+      var tKeyParsed = normNip(targetNipParsed) || String(row[7] || "").trim().toLowerCase();
+      if (pKeyParsed && tKeyParsed) {
+        var dedupKey = [
+          pKeyParsed,
+          tKeyParsed,
+          roleParsed,
+          taParsed,
+          semParsed.toLowerCase()
+        ].join("|");
+        if (seenPenilaianMap.hasOwnProperty(dedupKey)) {
+          dataPenilaian[seenPenilaianMap[dedupKey]] = objP;
+        } else {
+          seenPenilaianMap[dedupKey] = dataPenilaian.length;
+          dataPenilaian.push(objP);
+        }
+      } else {
+        dataPenilaian.push(objP);
+      }
     }
 
     // 2. Data Supervisi
@@ -1773,6 +2016,97 @@ class PenilaianService {
     return false;
   }
 
+  private isSamePeriod(
+    itemYear?: string,
+    itemSem?: string,
+    targetYear?: string,
+    targetSem?: string
+  ): boolean {
+    if (targetYear && String(itemYear || '').trim() !== String(targetYear).trim()) {
+      return false;
+    }
+    if (
+      targetSem &&
+      String(itemSem || '').trim().toLowerCase() !== String(targetSem).trim().toLowerCase()
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private resolveTeacherRecord(
+    teacherOrNip: User | string | null | undefined
+  ): User | undefined {
+    if (!teacherOrNip) return undefined;
+    const users = dbService.getAllUsers();
+    const matched = users.find((u) => {
+      if (typeof teacherOrNip === 'string') {
+        return isMatchingTeacherIdentity(teacherOrNip, u);
+      }
+      return (
+        isMatchingTeacherIdentity(u.nip, teacherOrNip) ||
+        isMatchingTeacherIdentity(teacherOrNip.nip, u) ||
+        (teacherOrNip.id ? u.id === teacherOrNip.id : false)
+      );
+    });
+    if (matched) {
+      if (typeof teacherOrNip !== 'string' && teacherOrNip.nip_aliases?.length) {
+        const mergedAliases = Array.from(
+          new Set([...(matched.nip_aliases || []), ...teacherOrNip.nip_aliases])
+        );
+        return { ...matched, nip_aliases: mergedAliases };
+      }
+      return matched;
+    }
+    return typeof teacherOrNip === 'string' ? undefined : teacherOrNip;
+  }
+
+  private resolveCanonicalNip(rawNip?: string | null, teacherPool?: User[]): string {
+    const norm = normalizePenilaianNip(rawNip);
+    if (!norm) return '';
+    const pool = teacherPool && teacherPool.length > 0 ? teacherPool : dbService.getAllUsers();
+    const matched = pool.find((u) => isMatchingTeacherIdentity(norm, u));
+    if (matched) return normalizePenilaianNip(matched.nip);
+    const compact = norm.replace(/[.\-\s_]+/g, '');
+    return compact.length >= 5 ? compact : norm;
+  }
+
+  private deduplicatePenilaianItems(
+    list: PenilaianItem[],
+    preferLaterIndex = true,
+    teacherPool?: User[]
+  ): PenilaianItem[] {
+    const map = new Map<string, PenilaianItem>();
+    for (const item of list) {
+      if (!item || !item.target_nip || item.target_nip === 'admin') continue;
+      if (item.id && (item.id.startsWith('PAR-0') || item.id.startsWith('PAR-KS-'))) continue;
+      const canonicalPenilai = this.resolveCanonicalNip(item.penilai_nip, teacherPool);
+      const canonicalTarget = this.resolveCanonicalNip(item.target_nip, teacherPool);
+      if (!canonicalPenilai || !canonicalTarget) continue;
+      const key = [
+        canonicalPenilai,
+        canonicalTarget,
+        item.penilai_role,
+        String(item.tahun_ajaran || '').trim(),
+        String(item.semester || '').trim().toLowerCase(),
+      ].join('|');
+
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, item);
+      } else if (preferLaterIndex) {
+        map.set(key, item);
+      } else {
+        const existingDate = String(existing.tanggal || '');
+        const incomingDate = String(item.tanggal || '');
+        if (incomingDate > existingDate) {
+          map.set(key, item);
+        }
+      }
+    }
+    return Array.from(map.values());
+  }
+
   private loadFromStorage(): PenilaianItem[] {
     try {
       localStorage.removeItem('portal_guru_penilaian_antar_rekan_v1');
@@ -1781,12 +2115,7 @@ class PenilaianService {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Strictly reject any dummy data
-          return parsed.filter((item: PenilaianItem) => {
-            if (!item || !item.target_nip) return false;
-            if (item.id && (item.id.startsWith('PAR-0') || item.id.startsWith('PAR-KS-'))) return false;
-            return item.target_nip !== 'admin';
-          });
+          return this.deduplicatePenilaianItems(parsed, false);
         }
       }
     } catch (e) {
@@ -1866,38 +2195,48 @@ class PenilaianService {
     appsScriptUrl?: string
   ): Promise<PenilaianItem> {
     const scoreValues = Object.values(payload.scores);
-    const sum = scoreValues.reduce((a, b) => a + b, 0);
-    const rata_rata = Math.round((sum / scoreValues.length) * 10) / 10;
+    const rata_rata = calculateAverageFilledScores(scoreValues);
 
-    const existingIndex = this.items.findIndex(
+    const payloadPenilaiCanon = this.resolveCanonicalNip(payload.penilai_nip);
+    const payloadTargetCanon = this.resolveCanonicalNip(payload.target_nip);
+
+    const existingMatches = this.items.filter(
       (item) =>
-        item.penilai_nip === payload.penilai_nip &&
-        item.target_nip === payload.target_nip &&
+        this.resolveCanonicalNip(item.penilai_nip) === payloadPenilaiCanon &&
+        this.resolveCanonicalNip(item.target_nip) === payloadTargetCanon &&
         item.penilai_role === payload.penilai_role &&
-        item.tahun_ajaran === payload.tahun_ajaran &&
-        item.semester === payload.semester
+        this.isSamePeriod(item.tahun_ajaran, item.semester, payload.tahun_ajaran, payload.semester)
     );
+    const existingFirst = existingMatches[0];
 
     const now = new Date().toISOString().split('T')[0];
-    let savedRecord: PenilaianItem;
+    const savedRecord: PenilaianItem = existingFirst
+      ? {
+          ...existingFirst,
+          ...payload,
+          rata_rata,
+          tanggal: now,
+        }
+      : {
+          ...payload,
+          id: `PAR-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          rata_rata,
+          tanggal: now,
+        };
 
-    if (existingIndex >= 0) {
-      savedRecord = {
-        ...this.items[existingIndex],
-        ...payload,
-        rata_rata,
-        tanggal: now,
-      };
-      this.items[existingIndex] = savedRecord;
-    } else {
-      savedRecord = {
-        ...payload,
-        id: `PAR-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        rata_rata,
-        tanggal: now,
-      };
-      this.items.unshift(savedRecord);
-    }
+    // Remove all duplicates matching the same assessment key before placing savedRecord at top
+    this.items = [
+      savedRecord,
+      ...this.items.filter(
+        (item) =>
+          !(
+            this.resolveCanonicalNip(item.penilai_nip) === payloadPenilaiCanon &&
+            this.resolveCanonicalNip(item.target_nip) === payloadTargetCanon &&
+            item.penilai_role === payload.penilai_role &&
+            this.isSamePeriod(item.tahun_ajaran, item.semester, payload.tahun_ajaran, payload.semester)
+          )
+      ),
+    ];
 
     this.saveToStorage(this.items);
 
@@ -1969,13 +2308,15 @@ class PenilaianService {
     }
   }
 
-  public isSyncFresh(gasUrl?: string, ttlMs = 120000): boolean {
+  public isSyncFresh(gasUrl?: string, ttlMs?: number): boolean {
     const targetUrl = gasUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL;
-    return (
-      this.lastSyncedAt > 0 &&
-      this.lastSyncedUrl === targetUrl &&
-      Date.now() - this.lastSyncedAt < ttlMs
-    );
+    if (this.lastSyncedAt <= 0 || this.lastSyncedUrl !== targetUrl) {
+      return false;
+    }
+    if (ttlMs !== undefined) {
+      return Date.now() - this.lastSyncedAt < ttlMs;
+    }
+    return true;
   }
 
   public invalidateSyncCache(): void {
@@ -1988,7 +2329,7 @@ class PenilaianService {
     invalidateServerGasCache(targetUrl || DEFAULT_PENILAIAN_APPS_SCRIPT_URL);
   }
 
-  // Sync data from Google Apps Script to local state (with TTL cache & in-flight deduplication)
+  // Sync data from Google Apps Script to local state (session-scoped cache unless force=true)
   public async syncFromGAS(
     gasUrl?: string,
     options?: { force?: boolean; ttlMs?: number }
@@ -1998,8 +2339,7 @@ class PenilaianService {
       return { success: false, count: 0, error: 'URL Google Apps Script belum diisi.' };
     }
 
-    const ttlMs = options?.ttlMs ?? 120000;
-    if (!options?.force && this.isSyncFresh(targetUrl, ttlMs)) {
+    if (!options?.force && this.isSyncFresh(targetUrl, options?.ttlMs)) {
       return { success: true, count: this.lastSyncedCount, fromCache: true };
     }
 
@@ -2015,8 +2355,8 @@ class PenilaianService {
         const json = await res.json();
 
         if (json && json.success && Array.isArray(json.data)) {
-          // Pure data from Google Spreadsheet! Filter out any legacy dummy records
-          const remoteItems: PenilaianItem[] = json.data
+          // Pure data from Google Spreadsheet! Filter out any legacy dummy records and deduplicate
+          const remoteRaw: PenilaianItem[] = json.data
             .filter((item: any) => {
               if (!item || !item.target_nip) return false;
               if (item.id && (item.id.startsWith('PAR-0') || item.id.startsWith('PAR-KS-'))) return false;
@@ -2033,6 +2373,8 @@ class PenilaianService {
                 tanggal: tgl,
               };
             });
+
+          const remoteItems = this.deduplicatePenilaianItems(remoteRaw, true);
 
           // Strictly set items directly from the Google Spreadsheet (no dummy data)
           this.items = remoteItems;
@@ -2142,13 +2484,14 @@ class PenilaianService {
     tahunAjaran?: string,
     semester?: SemesterType
   ): PenilaianItem | undefined {
+    const penilaiCanon = this.resolveCanonicalNip(penilaiNip);
+    const targetCanon = this.resolveCanonicalNip(targetNip);
     return this.items.find(
       (item) =>
-        item.penilai_nip === penilaiNip &&
-        item.target_nip === targetNip &&
+        this.resolveCanonicalNip(item.penilai_nip) === penilaiCanon &&
+        this.resolveCanonicalNip(item.target_nip) === targetCanon &&
         item.penilai_role === role &&
-        (!tahunAjaran || item.tahun_ajaran === tahunAjaran) &&
-        (!semester || item.semester === semester)
+        this.isSamePeriod(item.tahun_ajaran, item.semester, tahunAjaran, semester)
     );
   }
 
@@ -2160,19 +2503,33 @@ class PenilaianService {
     weightPeer = 0.5,
     weightHeadmaster = 0.5
   ) {
-    const allForTarget = this.items.filter(
+    const resolvedTeacher = this.resolveTeacherRecord(teacher) || teacher;
+    const targetCanon = normalizePenilaianNip(resolvedTeacher.nip);
+
+    const rawForTarget = this.items.filter(
       (item) =>
-        item.target_nip === teacher.nip &&
-        item.tahun_ajaran === academicYear &&
-        item.semester === semester
+        (this.resolveCanonicalNip(item.target_nip) === targetCanon ||
+          isMatchingTeacherIdentity(item.target_nip, resolvedTeacher)) &&
+        this.isSamePeriod(item.tahun_ajaran, item.semester, academicYear, semester)
     );
 
-    const peerReviews = allForTarget.filter((item) => item.penilai_role === 'guru');
-    const headmasterReview = allForTarget.find(
-      (item) => item.penilai_role === 'kepala_sekolah'
-    );
+    // Deduplicate peer reviews by canonical evaluator NIP (latest row wins)
+    const peerByEvaluator = new Map<string, PenilaianItem>();
+    let headmasterReview: PenilaianItem | undefined;
+    for (const item of rawForTarget) {
+      if (item.penilai_role === 'kepala_sekolah') {
+        headmasterReview = item;
+      } else if (item.penilai_role === 'guru') {
+        const evalKey = this.resolveCanonicalNip(item.penilai_nip) || normalizePenilaianNip(item.penilai_nip);
+        if (evalKey) {
+          peerByEvaluator.set(evalKey, item);
+        }
+      }
+    }
 
-    // Calculate peer average
+    const peerReviews = Array.from(peerByEvaluator.values());
+
+    // Calculate peer averages per indicator and overall
     let peerAvg = 0;
     const peerIndicatorAverages: Record<keyof PenilaianScores, number> = {
       komunikasi_pimpinan: 0,
@@ -2186,26 +2543,61 @@ class PenilaianService {
     };
 
     if (peerReviews.length > 0) {
-      peerAvg =
-        peerReviews.reduce((sum, r) => sum + r.rata_rata, 0) / peerReviews.length;
-      peerAvg = Math.round(peerAvg * 10) / 10;
-
       INDIKATOR_PENILAIAN.forEach((ind) => {
-        const indSum = peerReviews.reduce((s, r) => s + (r.scores[ind.key] || 0), 0);
+        const vals = peerReviews.map((r) => r.scores?.[ind.key] || 0).filter((v) => v > 0);
         peerIndicatorAverages[ind.key] =
-          Math.round((indSum / peerReviews.length) * 10) / 10;
+          vals.length > 0
+            ? Math.round((vals.reduce((s, v) => s + v, 0) / vals.length) * 10) / 10
+            : 0;
       });
+      const reviewAverages = peerReviews.map((r) => {
+        const fromScores = calculateAverageFilledScores(Object.values(r.scores || {}));
+        return fromScores > 0 ? fromScores : (Number(r.rata_rata) || 0);
+      }).filter((v) => v > 0);
+      peerAvg = reviewAverages.length > 0
+        ? Math.round((reviewAverages.reduce((a, b) => a + b, 0) / reviewAverages.length) * 10) / 10
+        : 0;
     }
 
-    const headmasterAvg = headmasterReview ? headmasterReview.rata_rata : null;
+    const headmasterAvg = headmasterReview
+      ? (() => {
+          const fromScores = calculateAverageFilledScores(Object.values(headmasterReview.scores || {}));
+          return fromScores > 0 ? fromScores : (Number(headmasterReview.rata_rata) || 0);
+        })()
+      : null;
+
+    // Combined indicator averages (50% peer + 50% headmaster when both present)
+    const effectiveIndicatorAverages: Record<keyof PenilaianScores, number> = {
+      komunikasi_pimpinan: 0,
+      komunikasi_siswa: 0,
+      komunikasi_ortu: 0,
+      komunikasi_sejawat: 0,
+      seragam: 0,
+      adab_pakaian: 0,
+      ketaatan_tugas: 0,
+      dandanan: 0,
+    };
+
+    INDIKATOR_PENILAIAN.forEach((ind) => {
+      const peerVal = peerIndicatorAverages[ind.key] || 0;
+      const hmVal = headmasterReview ? (headmasterReview.scores?.[ind.key] || 0) : 0;
+      if (peerVal > 0 && hmVal > 0) {
+        effectiveIndicatorAverages[ind.key] =
+          Math.round((peerVal * weightPeer + hmVal * weightHeadmaster) * 10) / 10;
+      } else if (hmVal > 0) {
+        effectiveIndicatorAverages[ind.key] = hmVal;
+      } else {
+        effectiveIndicatorAverages[ind.key] = peerVal;
+      }
+    });
 
     // Calculate final score with balance weight
     let nilaiAkhir = 0;
-    if (peerReviews.length > 0 && headmasterAvg !== null) {
+    if (peerReviews.length > 0 && headmasterAvg !== null && headmasterAvg > 0) {
       nilaiAkhir = Math.round((peerAvg * weightPeer + headmasterAvg * weightHeadmaster) * 10) / 10;
     } else if (peerReviews.length > 0) {
       nilaiAkhir = peerAvg;
-    } else if (headmasterAvg !== null) {
+    } else if (headmasterAvg !== null && headmasterAvg > 0) {
       nilaiAkhir = headmasterAvg;
     }
 
@@ -2215,9 +2607,12 @@ class PenilaianService {
     if (nilaiAkhir >= 91) {
       predikat = 'Amat Baik (A)';
       predikatBadge = 'bg-emerald-100 text-emerald-800 border-emerald-300';
+    } else if (nilaiAkhir >= 86) {
+      predikat = 'Baik Sekali (B+)';
+      predikatBadge = 'bg-blue-100 text-blue-800 border-blue-300';
     } else if (nilaiAkhir >= 81) {
       predikat = 'Baik (B)';
-      predikatBadge = 'bg-blue-100 text-blue-800 border-blue-300';
+      predikatBadge = 'bg-indigo-100 text-indigo-800 border-indigo-300';
     } else if (nilaiAkhir >= 71) {
       predikat = 'Cukup (C)';
       predikatBadge = 'bg-amber-100 text-amber-800 border-amber-300';
@@ -2227,11 +2622,12 @@ class PenilaianService {
     }
 
     return {
-      teacher,
+      teacher: resolvedTeacher,
       peerReviews,
       peerReviewCount: peerReviews.length,
       peerAvg,
       peerIndicatorAverages,
+      effectiveIndicatorAverages,
       headmasterReview,
       headmasterAvg,
       nilaiAkhir,
@@ -2244,41 +2640,72 @@ class PenilaianService {
   public getParticipationStatus(
     allTeachers: User[],
     academicYear: string,
-    semester: SemesterType
+    semester: SemesterType,
+    config?: SchoolConfig
   ) {
     // Only non-headmaster teachers are assessed
     const validTeachers = allTeachers.filter(
-      (t) => t.nip !== 'admin' && t.nama && t.nama.length > 2 && !this.isHeadmaster(t)
+      (t) => t.nip !== 'admin' && t.nama && t.nama.length > 2 && !this.isHeadmaster(t, config)
     );
+    const validTargetCanonMap = new Map<string, User>();
+    for (const vt of validTeachers) {
+      validTargetCanonMap.set(normalizePenilaianNip(vt.nip), vt);
+    }
 
     return validTeachers.map((teacher, idx) => {
-      // Find reviews given by this teacher as peer
-      const reviewsGiven = this.items.filter(
+      const evaluatorCanon = this.resolveCanonicalNip(teacher.nip, allTeachers);
+
+      // Find unique valid targets reviewed by this teacher as peer
+      const reviewsGivenRaw = this.items.filter(
         (item) =>
-          item.penilai_nip === teacher.nip &&
+          (this.resolveCanonicalNip(item.penilai_nip, allTeachers) === evaluatorCanon ||
+            isMatchingTeacherIdentity(item.penilai_nip, teacher)) &&
           item.penilai_role === 'guru' &&
-          item.tahun_ajaran === academicYear &&
-          item.semester === semester
+          this.isSamePeriod(item.tahun_ajaran, item.semester, academicYear, semester)
       );
 
-      // Target yang dinilai: seluruh guru termasuk penilaian mandiri (diri sendiri)
-      const targetColleagues = validTeachers;
-      const totalColleagues = targetColleagues.length;
-      const countGiven = reviewsGiven.length;
-      const percentage = totalColleagues > 0 ? Math.round((countGiven / totalColleagues) * 100) : 0;
+      const uniqueGivenByTarget = new Map<string, PenilaianItem>();
+      for (const r of reviewsGivenRaw) {
+        const targetCanon = this.resolveCanonicalNip(r.target_nip, allTeachers);
+        if (validTargetCanonMap.has(targetCanon)) {
+          uniqueGivenByTarget.set(targetCanon, r);
+        }
+      }
+
+      const reviewsGiven = Array.from(uniqueGivenByTarget.values());
+      const totalColleagues = validTeachers.length;
+      const countGiven = Math.min(totalColleagues, reviewsGiven.length);
+      const percentage = totalColleagues > 0 ? Math.min(100, Math.round((countGiven / totalColleagues) * 100)) : 0;
       const hasFilled = countGiven > 0;
       const isComplete = countGiven >= totalColleagues && totalColleagues > 0;
-      const hasSelfEvaluated = reviewsGiven.some((r) => r.target_nip === teacher.nip);
+      const hasSelfEvaluated = uniqueGivenByTarget.has(evaluatorCanon);
 
-      // Check if received reviews
-      const reviewsReceived = this.items.filter(
+      // Check deduplicated reviews received
+      const reviewsReceivedRaw = this.items.filter(
         (item) =>
-          item.target_nip === teacher.nip &&
-          item.tahun_ajaran === academicYear &&
-          item.semester === semester
+          (this.resolveCanonicalNip(item.target_nip, allTeachers) === evaluatorCanon ||
+            isMatchingTeacherIdentity(item.target_nip, teacher)) &&
+          this.isSamePeriod(item.tahun_ajaran, item.semester, academicYear, semester)
       );
-      const receivedPeerCount = reviewsReceived.filter((r) => r.penilai_role === 'guru').length;
-      const hasHeadmaster = reviewsReceived.some((r) => r.penilai_role === 'kepala_sekolah');
+      const uniquePeerEvaluators = new Set<string>();
+      let hasHeadmaster = false;
+      for (const rr of reviewsReceivedRaw) {
+        if (rr.penilai_role === 'kepala_sekolah') {
+          hasHeadmaster = true;
+        } else if (rr.penilai_role === 'guru') {
+          const evalCanon = this.resolveCanonicalNip(rr.penilai_nip, allTeachers);
+          if (evalCanon) uniquePeerEvaluators.add(evalCanon);
+        }
+      }
+      const receivedPeerCount = uniquePeerEvaluators.size;
+
+      // Find latest tanggal among reviews given
+      let lastDate = '-';
+      for (const rg of reviewsGiven) {
+        if (rg.tanggal && (lastDate === '-' || rg.tanggal > lastDate)) {
+          lastDate = rg.tanggal;
+        }
+      }
 
       return {
         no: idx + 1,
@@ -2291,7 +2718,7 @@ class PenilaianService {
         percentage,
         receivedPeerCount,
         hasHeadmaster,
-        lastDate: reviewsGiven[0]?.tanggal || '-',
+        lastDate,
       };
     });
   }
@@ -2300,19 +2727,19 @@ class PenilaianService {
   // 1. SUPERVISI (KBM & ADMINISTRASI)
   // =========================================================================
   public getSupervisi(target_nip: string, tahun_ajaran?: string, semester?: string): SupervisiRecord | undefined {
+    const targetTeacher = this.resolveTeacherRecord(target_nip);
+    const canonTarget = this.resolveCanonicalNip(target_nip);
     return this.supervisiItems.find(
       (s) =>
-        s.target_nip === target_nip &&
-        (!tahun_ajaran || s.tahun_ajaran === tahun_ajaran) &&
-        (!semester || s.semester === semester)
+        (this.resolveCanonicalNip(s.target_nip) === canonTarget ||
+          (targetTeacher && isMatchingTeacherIdentity(s.target_nip, targetTeacher))) &&
+        this.isSamePeriod(s.tahun_ajaran, s.semester, tahun_ajaran, semester)
     );
   }
 
   public getAllSupervisi(tahun_ajaran?: string, semester?: string): SupervisiRecord[] {
     return this.supervisiItems.filter(
-      (s) =>
-        (!tahun_ajaran || s.tahun_ajaran === tahun_ajaran) &&
-        (!semester || s.semester === semester)
+      (s) => this.isSamePeriod(s.tahun_ajaran, s.semester, tahun_ajaran, semester)
     );
   }
 
@@ -2321,11 +2748,11 @@ class PenilaianService {
       ...record,
       updated_at: new Date().toISOString().split('T')[0],
     };
+    const canonTarget = this.resolveCanonicalNip(record.target_nip);
     const idx = this.supervisiItems.findIndex(
       (s) =>
-        s.target_nip === record.target_nip &&
-        s.tahun_ajaran === record.tahun_ajaran &&
-        s.semester === record.semester
+        this.resolveCanonicalNip(s.target_nip) === canonTarget &&
+        this.isSamePeriod(s.tahun_ajaran, s.semester, record.tahun_ajaran, record.semester)
     );
     if (idx >= 0) {
       this.supervisiItems[idx] = updated;
@@ -2353,19 +2780,19 @@ class PenilaianService {
   // 2. ABSENSI (KEHADIRAN, KETERLAMBATAN, KEPULANGAN, DOA, SHARE EFLYER)
   // =========================================================================
   public getAbsensi(target_nip: string, tahun_ajaran?: string, semester?: string): AbsensiRecord | undefined {
+    const targetTeacher = this.resolveTeacherRecord(target_nip);
+    const canonTarget = this.resolveCanonicalNip(target_nip);
     return this.absensiItems.find(
       (a) =>
-        a.target_nip === target_nip &&
-        (!tahun_ajaran || a.tahun_ajaran === tahun_ajaran) &&
-        (!semester || a.semester === semester)
+        (this.resolveCanonicalNip(a.target_nip) === canonTarget ||
+          (targetTeacher && isMatchingTeacherIdentity(a.target_nip, targetTeacher))) &&
+        this.isSamePeriod(a.tahun_ajaran, a.semester, tahun_ajaran, semester)
     );
   }
 
   public getAllAbsensi(tahun_ajaran?: string, semester?: string): AbsensiRecord[] {
     return this.absensiItems.filter(
-      (a) =>
-        (!tahun_ajaran || a.tahun_ajaran === tahun_ajaran) &&
-        (!semester || a.semester === semester)
+      (a) => this.isSamePeriod(a.tahun_ajaran, a.semester, tahun_ajaran, semester)
     );
   }
 
@@ -2374,11 +2801,11 @@ class PenilaianService {
       ...record,
       updated_at: new Date().toISOString().split('T')[0],
     };
+    const canonTarget = this.resolveCanonicalNip(record.target_nip);
     const idx = this.absensiItems.findIndex(
       (a) =>
-        a.target_nip === record.target_nip &&
-        a.tahun_ajaran === record.tahun_ajaran &&
-        a.semester === record.semester
+        this.resolveCanonicalNip(a.target_nip) === canonTarget &&
+        this.isSamePeriod(a.tahun_ajaran, a.semester, record.tahun_ajaran, record.semester)
     );
     if (idx >= 0) {
       this.absensiItems[idx] = updated;
@@ -2406,19 +2833,19 @@ class PenilaianService {
   // 3. KEGIATAN YAYASAN (MILAD, TALIM, SOSIALISASI)
   // =========================================================================
   public getYayasan(target_nip: string, tahun_ajaran?: string, semester?: string): YayasanRecord | undefined {
+    const targetTeacher = this.resolveTeacherRecord(target_nip);
+    const canonTarget = this.resolveCanonicalNip(target_nip);
     return this.yayasanItems.find(
       (y) =>
-        y.target_nip === target_nip &&
-        (!tahun_ajaran || y.tahun_ajaran === tahun_ajaran) &&
-        (!semester || y.semester === semester)
+        (this.resolveCanonicalNip(y.target_nip) === canonTarget ||
+          (targetTeacher && isMatchingTeacherIdentity(y.target_nip, targetTeacher))) &&
+        this.isSamePeriod(y.tahun_ajaran, y.semester, tahun_ajaran, semester)
     );
   }
 
   public getAllYayasan(tahun_ajaran?: string, semester?: string): YayasanRecord[] {
     return this.yayasanItems.filter(
-      (y) =>
-        (!tahun_ajaran || y.tahun_ajaran === tahun_ajaran) &&
-        (!semester || y.semester === semester)
+      (y) => this.isSamePeriod(y.tahun_ajaran, y.semester, tahun_ajaran, semester)
     );
   }
 
@@ -2427,11 +2854,11 @@ class PenilaianService {
       ...record,
       updated_at: new Date().toISOString().split('T')[0],
     };
+    const canonTarget = this.resolveCanonicalNip(record.target_nip);
     const idx = this.yayasanItems.findIndex(
       (y) =>
-        y.target_nip === record.target_nip &&
-        y.tahun_ajaran === record.tahun_ajaran &&
-        y.semester === record.semester
+        this.resolveCanonicalNip(y.target_nip) === canonTarget &&
+        this.isSamePeriod(y.tahun_ajaran, y.semester, record.tahun_ajaran, record.semester)
     );
     if (idx >= 0) {
       this.yayasanItems[idx] = updated;
@@ -2464,16 +2891,18 @@ class PenilaianService {
     semester: SemesterType,
     index = 1
   ): RaporDiktendikItem {
-    const isNonTeacher = isTendikOrOBRole(teacher);
-    const rawSupervisi = this.getSupervisi(teacher.nip, tahun_ajaran, semester);
-    const teacherProgress = isNonTeacher ? null : dbService.calculateTeacherProgress(teacher.nip);
+    const resolvedTeacher = this.resolveTeacherRecord(teacher) || teacher;
+    const isNonTeacher = isTendikOrOBRole(resolvedTeacher);
+    const rawSupervisi = this.getSupervisi(resolvedTeacher.nip, tahun_ajaran, semester);
+    const hasUploadRecordsSynced = dbService.getAllUploadRecords().length > 0;
+    const teacherProgress = isNonTeacher ? null : dbService.calculateTeacherProgress(resolvedTeacher.nip);
     const autoAdminScore = teacherProgress ? teacherProgress.percentage : 0;
     const effectiveAdminScore = isNonTeacher
       ? (rawSupervisi?.administrasi || 0)
-      : (rawSupervisi && rawSupervisi.administrasi > 0 ? rawSupervisi.administrasi : autoAdminScore);
+      : (hasUploadRecordsSynced ? autoAdminScore : (rawSupervisi?.administrasi || autoAdminScore));
 
     const supervisi = {
-      target_nip: teacher.nip,
+      target_nip: resolvedTeacher.nip,
       tahun_ajaran,
       semester,
       kbm: rawSupervisi?.kbm || 0,
@@ -2481,14 +2910,16 @@ class PenilaianService {
       catatan: rawSupervisi?.catatan || '',
     };
 
-    const rawAbsensi = this.getAbsensi(teacher.nip, tahun_ajaran, semester);
-    const autoEflyerPoin = eflyerService.getTeacherAvgPoin(teacher);
-    const effectiveShareEflyer = (rawAbsensi && rawAbsensi.share_eflayer > 0)
-      ? rawAbsensi.share_eflayer
-      : autoEflyerPoin;
+    const rawAbsensi = this.getAbsensi(resolvedTeacher.nip, tahun_ajaran, semester);
+    const eflyerYear = getEflyerYearForPeriod(tahun_ajaran, semester);
+    const autoEflyerPoin = eflyerService.getTeacherAvgPoin(resolvedTeacher, eflyerYear);
+    const hasLiveEflyerData = eflyerService.getCachedReports().length > 0 || autoEflyerPoin > 0;
+    const effectiveShareEflyer = hasLiveEflyerData
+      ? autoEflyerPoin
+      : (rawAbsensi?.share_eflayer || 0);
 
     const absensi = {
-      target_nip: teacher.nip,
+      target_nip: resolvedTeacher.nip,
       tahun_ajaran,
       semester,
       kehadiran: rawAbsensi?.kehadiran || 0,
@@ -2499,8 +2930,8 @@ class PenilaianService {
       catatan: rawAbsensi?.catatan || '',
     };
 
-    const yayasan = this.getYayasan(teacher.nip, tahun_ajaran, semester) || {
-      target_nip: teacher.nip,
+    const yayasan = this.getYayasan(resolvedTeacher.nip, tahun_ajaran, semester) || {
+      target_nip: resolvedTeacher.nip,
       tahun_ajaran,
       semester,
       milad: 0,
@@ -2508,55 +2939,39 @@ class PenilaianService {
       sosialisasi: 0,
     };
 
-    const peerReport = this.calculateTeacherReport(teacher, tahun_ajaran, semester);
+    const peerReport = this.calculateTeacherReport(resolvedTeacher, tahun_ajaran, semester);
 
-    const supervisiRata = (supervisi.kbm > 0 || supervisi.administrasi > 0)
-      ? Math.round(((supervisi.kbm + supervisi.administrasi) / 2) * 10) / 10
-      : 0;
+    const supervisiRata = calculateAverageFilledScores([supervisi.kbm, supervisi.administrasi]);
 
-    const absensiList = [absensi.kehadiran, absensi.keterlambatan, absensi.kepulangan, absensi.doa_bersama, absensi.share_eflayer];
-    const absensiFilled = absensiList.some((v) => v > 0);
-    const absensiRata = absensiFilled
-      ? Math.round((absensiList.reduce((a, b) => a + b, 0) / absensiList.length) * 10) / 10
-      : 0;
+    const absensiRata = calculateAverageFilledScores([
+      absensi.kehadiran,
+      absensi.keterlambatan,
+      absensi.kepulangan,
+      absensi.doa_bersama,
+      absensi.share_eflayer,
+    ]);
 
-    const yayasanList = [yayasan.milad, yayasan.talim, yayasan.sosialisasi];
-    const yayasanFilled = yayasanList.some((v) => v > 0);
-    const yayasanRata = yayasanFilled
-      ? Math.round((yayasanList.reduce((a, b) => a + b, 0) / yayasanList.length) * 10) / 10
-      : 0;
+    const yayasanRata = calculateAverageFilledScores([
+      yayasan.milad,
+      yayasan.talim,
+      yayasan.sosialisasi,
+    ]);
 
-    const adabRata = peerReport.peerAvg > 0 ? peerReport.peerAvg : 0;
+    const adabRata = peerReport.nilaiAkhir > 0 ? peerReport.nilaiAkhir : 0;
 
-    // Component values
+    // Component values: average ONLY over components that have a score (> 0)
     const componentScores = [supervisiRata, absensiRata, yayasanRata, adabRata];
     const filledComponents = componentScores.filter((v) => v > 0);
-    const jumlah = Math.round(componentScores.reduce((a, b) => a + b, 0) * 10) / 10;
-    const rata_rata = filledComponents.length > 0
-      ? Math.round((jumlah / filledComponents.length) * 10) / 10
-      : 0;
+    const jumlah = Math.round(filledComponents.reduce((a, b) => a + b, 0) * 10) / 10;
+    const rata_rata = calculateAverageFilledScores(componentScores);
 
-    let kategori: 'A' | 'B+' | 'B' | 'C' | 'D' = 'D';
-    let kategoriLabel = 'Perlu Pembinaan (D)';
-    if (rata_rata >= 91) {
-      kategori = 'A';
-      kategoriLabel = 'Amat Baik (A)';
-    } else if (rata_rata >= 86) {
-      kategori = 'B+';
-      kategoriLabel = 'Baik Sekali (B+)';
-    } else if (rata_rata >= 81) {
-      kategori = 'B';
-      kategoriLabel = 'Baik (B)';
-    } else if (rata_rata >= 71) {
-      kategori = 'C';
-      kategoriLabel = 'Cukup (C)';
-    }
+    const { kategori, kategoriLabel } = determineRaporKategori(rata_rata);
 
     const catatanYayasan = yayasan.catatan || supervisi.catatan || absensi.catatan || '-';
 
     return {
       no: index,
-      teacher,
+      teacher: resolvedTeacher,
       supervisi: {
         kbm: supervisi.kbm,
         administrasi: supervisi.administrasi,
@@ -2577,15 +2992,18 @@ class PenilaianService {
         rataRata: yayasanRata,
       },
       adab: {
-        komunikasi_pimpinan: peerReport.peerIndicatorAverages.komunikasi_pimpinan,
-        komunikasi_siswa: peerReport.peerIndicatorAverages.komunikasi_siswa,
-        komunikasi_ortu: peerReport.peerIndicatorAverages.komunikasi_ortu,
-        komunikasi_sejawat: peerReport.peerIndicatorAverages.komunikasi_sejawat,
-        seragam: peerReport.peerIndicatorAverages.seragam,
-        adab_pakaian: peerReport.peerIndicatorAverages.adab_pakaian,
-        dandanan: peerReport.peerIndicatorAverages.dandanan,
-        ketaatan_tugas: peerReport.peerIndicatorAverages.ketaatan_tugas,
+        komunikasi_pimpinan: peerReport.effectiveIndicatorAverages.komunikasi_pimpinan,
+        komunikasi_siswa: peerReport.effectiveIndicatorAverages.komunikasi_siswa,
+        komunikasi_ortu: peerReport.effectiveIndicatorAverages.komunikasi_ortu,
+        komunikasi_sejawat: peerReport.effectiveIndicatorAverages.komunikasi_sejawat,
+        seragam: peerReport.effectiveIndicatorAverages.seragam,
+        adab_pakaian: peerReport.effectiveIndicatorAverages.adab_pakaian,
+        dandanan: peerReport.effectiveIndicatorAverages.dandanan,
+        ketaatan_tugas: peerReport.effectiveIndicatorAverages.ketaatan_tugas,
         rataRata: adabRata,
+        peerAvg: peerReport.peerAvg,
+        headmasterAvg: peerReport.headmasterAvg,
+        hasHeadmasterReview: Boolean(peerReport.headmasterReview),
       },
       peerReviewCount: peerReport.peerReviewCount,
       jumlah,
@@ -2599,15 +3017,29 @@ class PenilaianService {
   public calculateRaporDiktendik(
     teachers: User[],
     tahun_ajaran: string,
-    semester: SemesterType
+    semester: SemesterType,
+    config?: SchoolConfig
   ): RaporDiktendikItem[] {
     const validTeachers = teachers.filter(
-      (t) => t.nip !== 'admin' && t.nama && t.nama.length > 2 && !this.isHeadmaster(t)
+      (t) =>
+        t &&
+        String(t.nip || '').trim().toLowerCase() !== 'admin' &&
+        t.nama &&
+        t.nama.trim().length > 2 &&
+        !this.isHeadmaster(t, config)
     );
 
-    return validTeachers.map((teacher, idx) =>
-      this.calculateSingleRaporDiktendik(teacher, tahun_ajaran, semester, idx + 1)
-    );
+    const seenNips = new Set<string>();
+    const results: RaporDiktendikItem[] = [];
+    for (const teacher of validTeachers) {
+      const item = this.calculateSingleRaporDiktendik(teacher, tahun_ajaran, semester, results.length + 1);
+      const key = normalizePenilaianNip(item.teacher.nip) || String(item.teacher.nip || '').trim().toLowerCase();
+      if (!key || key === 'admin' || seenNips.has(key)) continue;
+      seenNips.add(key);
+      results.push(item);
+    }
+
+    return results;
   }
 
   // Send all Rapor Diktendik calculations to Google Spreadsheet
@@ -2908,28 +3340,28 @@ class PenilaianService {
   }
 
   public getAiPkgAnalysis(nip: string, tahun_ajaran?: string, semester?: string): AiPkgAnalysisRecord | undefined {
+    const canonNip = this.resolveCanonicalNip(nip);
+    const resolvedTeacher = this.resolveTeacherRecord(nip);
     return this.aiPkgItems.find(
       (a) =>
-        a.nip === nip &&
-        (!tahun_ajaran || a.tahun_ajaran === tahun_ajaran) &&
-        (!semester || a.semester === semester)
+        (this.resolveCanonicalNip(a.nip) === canonNip ||
+          (resolvedTeacher && isMatchingTeacherIdentity(a.nip, resolvedTeacher))) &&
+        this.isSamePeriod(a.tahun_ajaran, a.semester, tahun_ajaran, semester)
     );
   }
 
   public getAllAiPkgAnalyses(tahun_ajaran?: string, semester?: string): AiPkgAnalysisRecord[] {
     return this.aiPkgItems.filter(
-      (a) =>
-        (!tahun_ajaran || a.tahun_ajaran === tahun_ajaran) &&
-        (!semester || a.semester === semester)
+      (a) => this.isSamePeriod(a.tahun_ajaran, a.semester, tahun_ajaran, semester)
     );
   }
 
   public saveAiPkgAnalysisLocal(record: AiPkgAnalysisRecord): AiPkgAnalysisRecord {
+    const canonNip = this.resolveCanonicalNip(record.nip);
     const idx = this.aiPkgItems.findIndex(
       (a) =>
-        a.nip === record.nip &&
-        a.tahun_ajaran === record.tahun_ajaran &&
-        a.semester === record.semester
+        this.resolveCanonicalNip(a.nip) === canonNip &&
+        this.isSamePeriod(a.tahun_ajaran, a.semester, record.tahun_ajaran, record.semester)
     );
     if (idx >= 0) {
       this.aiPkgItems[idx] = record;
@@ -3303,7 +3735,13 @@ class PenilaianService {
     nip: string,
     periodKey: string
   ): PkgNilaiMuridBridgeSummary {
-    const teacherRecords = this.nilaiMuridItems.filter((r) => r.nip === nip);
+    const canonNip = this.resolveCanonicalNip(nip);
+    const resolvedTeacher = this.resolveTeacherRecord(nip);
+    const teacherRecords = this.nilaiMuridItems.filter(
+      (r) =>
+        this.resolveCanonicalNip(r.nip) === canonNip ||
+        (resolvedTeacher && isMatchingTeacherIdentity(r.nip, resolvedTeacher))
+    );
     const mergeGradeValues = (
       records: NilaiRataMuridRecord[],
       key: 'k7_s1' | 'k7_s2' | 'k8_s1' | 'k8_s2' | 'k9_s1' | 'k9_s2'

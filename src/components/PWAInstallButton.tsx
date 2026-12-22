@@ -179,7 +179,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     <>
       {variant === 'floating' && !dismissedInSession && (
         <div
-          className={`no-print fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 flex items-center gap-2 animate-in fade-in slide-in-from-bottom-4 duration-300 ${className}`}
+          className={`no-print fixed bottom-20 right-3 sm:right-5 lg:bottom-5 z-40 flex items-center gap-2 animate-in fade-in slide-in-from-bottom-4 duration-300 ${className}`}
         >
           <div className="flex items-center gap-2.5 sm:gap-3 pl-2 pr-2 py-1.5 rounded-full bg-slate-900/95 backdrop-blur-md text-white border-2 border-amber-400/85 shadow-2xl shadow-slate-950/45 ring-2 ring-amber-400/20">
             <img

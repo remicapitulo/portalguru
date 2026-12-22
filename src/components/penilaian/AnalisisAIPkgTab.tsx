@@ -37,6 +37,7 @@ import {
   AiPkgAnalysisRecord,
   RaporDiktendikItem,
   PENILAIAN_SPREADSHEET_ID,
+  isMatchingTeacherIdentity,
 } from '../../db/penilaianService';
 import { dbService } from '../../db/storage';
 
@@ -152,14 +153,16 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
         !penilaianService.isHeadmaster(t, config)
     );
     if (!canManageAll && currentUser) {
-      const selfList = baseList.filter((t) => t.nip === currentUser.nip);
+      const selfList = baseList.filter((t) =>
+        isMatchingTeacherIdentity(t.nip, currentUser, currentUser.nip_aliases)
+      );
       return selfList.length > 0 ? selfList : [currentUser];
     }
     return baseList;
   }, [allTeachers, config, canManageAll, currentUser]);
 
   const [selectedNip, setSelectedNip] = useState<string>(() => {
-    if (!canManageAll && currentUser) return currentUser.nip;
+    if (!canManageAll && currentUser) return evaluatedTeachers[0]?.nip || currentUser.nip;
     return evaluatedTeachers[0]?.nip || '';
   });
 
@@ -226,7 +229,8 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
     const raporList = penilaianService.calculateRaporDiktendik(
       evaluatedTeachers,
       academicYear,
-      semester
+      semester,
+      config
     );
     return raporList.map((rapor) => {
       const aiResult = penilaianService.getAiPkgAnalysis(
@@ -246,7 +250,7 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [evaluatedTeachers, academicYear, semester, refreshTrigger, localVersion]);
+  }, [evaluatedTeachers, academicYear, semester, config, refreshTrigger, localVersion]);
 
   const filteredRows = useMemo(() => {
     return teacherRows.filter(({ rapor, aiResult, effectivePredikat }) => {

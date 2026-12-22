@@ -38,6 +38,8 @@ interface NilaiMuridViewProps {
   currentUser: User | null;
   config: SchoolConfig;
   allTeachers: User[];
+  requestedViewMode?: { mode: 'academic' | 'calendar'; nonce: number } | null;
+  onViewModeChange?: (mode: 'academic' | 'calendar') => void;
   onOpenPenilaianSettings?: () => void;
 }
 
@@ -69,6 +71,8 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
   currentUser,
   config,
   allTeachers,
+  requestedViewMode,
+  onViewModeChange,
   onOpenPenilaianSettings,
 }) => {
   const isAdmin = isAdminOrKepsek(currentUser, config);
@@ -82,7 +86,18 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
   const yearOptions = useMemo(() => buildYearOptions(activeTa), [activeTa]);
   const calendarOptions = useMemo(() => buildCalendarYearOptions(activeTa), [activeTa]);
 
-  const [viewMode, setViewMode] = useState<'academic' | 'calendar'>('academic');
+  const [viewMode, setViewMode] = useState<'academic' | 'calendar'>(
+    () => requestedViewMode?.mode || 'academic'
+  );
+
+  useEffect(() => {
+    onViewModeChange?.(viewMode);
+  }, [viewMode, onViewModeChange]);
+
+  useEffect(() => {
+    if (!requestedViewMode?.mode) return;
+    setViewMode(requestedViewMode.mode);
+  }, [requestedViewMode]);
   const [selectedTa, setSelectedTa] = useState<string>(activeTa);
   const [selectedCalYear, setSelectedCalYear] = useState<number>(calendarOptions[0] || 2026);
   const [searchQuery, setSearchQuery] = useState('');

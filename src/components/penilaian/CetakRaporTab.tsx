@@ -14,8 +14,34 @@ import {
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { User, SchoolConfig, SemesterType } from '../../types';
-import { penilaianService, INDIKATOR_PENILAIAN } from '../../db/penilaianService';
+import {
+  penilaianService,
+  INDIKATOR_PENILAIAN,
+  isMatchingTeacherIdentity,
+} from '../../db/penilaianService';
 import { isTendikOrOBRole } from '../../utils/roles';
+
+const getSubKategoriLabel = (
+  score: number,
+  kind: 'supervisi' | 'absensi' | 'yayasan' | 'adab'
+): string => {
+  if (!score || score <= 0) return '-';
+  if (score >= 91) {
+    if (kind === 'absensi') return 'Sangat Disiplin';
+    if (kind === 'yayasan') return 'Sangat Aktif';
+    if (kind === 'adab') return 'Sangat Terpuji';
+    return 'Amat Baik';
+  }
+  if (score >= 86) {
+    if (kind === 'absensi') return 'Disiplin';
+    if (kind === 'yayasan') return 'Aktif';
+    if (kind === 'adab') return 'Terpuji';
+    return 'Baik Sekali';
+  }
+  if (score >= 81) return 'Baik';
+  if (score >= 71) return 'Cukup';
+  return 'Perlu Pembinaan';
+};
 
 interface CetakRaporTabProps {
   currentUser: User | null;
@@ -45,15 +71,21 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
     (t) => t.nip !== 'admin' && t.nama && t.nama.trim().length > 2 && !penilaianService.isHeadmaster(t, config)
   );
 
+  const resolvedCurrentUser: User | null = currentUser
+    ? allTeachers.find((t) =>
+        isMatchingTeacherIdentity(t.nip, currentUser, currentUser.nip_aliases)
+      ) || currentUser
+    : null;
+
   const [selectedNip, setSelectedNip] = useState<string>(() => {
-    if (isTeacherOnly && currentUser) return currentUser.nip;
+    if (isTeacherOnly && resolvedCurrentUser) return resolvedCurrentUser.nip;
     if (initialSelectedTeacher) return initialSelectedTeacher.nip;
     return evaluatedTeachers[0]?.nip || '';
   });
 
-  // Untuk akun guru, selectedTeacher WAJIB terkunci hanya ke akun dirinya sendiri (currentUser)
+  // Untuk akun guru, selectedTeacher WAJIB terkunci hanya ke akun dirinya sendiri (resolvedCurrentUser)
   const selectedTeacher: User | null = isTeacherOnly
-    ? currentUser
+    ? resolvedCurrentUser
     : (evaluatedTeachers.find((t) => t.nip === selectedNip) || initialSelectedTeacher || evaluatedTeachers[0] || null);
   const isSelectedNonGuru = isTendikOrOBRole(selectedTeacher);
 
@@ -239,7 +271,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
           },
           { content: '-', styles: { halign: 'center', fillColor: [245, 243, 255], textColor: [148, 163, 184] } },
           { content: `${raporData.supervisi.rataRata || '-'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [245, 243, 255], textColor: [88, 28, 135] } },
-          { content: `${raporData.supervisi.rataRata >= 85 ? 'Amat Baik' : 'Cukup'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [245, 243, 255], textColor: [88, 28, 135] } },
+          { content: getSubKategoriLabel(raporData.supervisi.rataRata, 'supervisi'), styles: { fontStyle: 'bold', halign: 'center', fillColor: [245, 243, 255], textColor: [88, 28, 135] } },
         ],
         [
           { content: '1a', styles: { halign: 'center', textColor: [148, 163, 184] } },
@@ -270,7 +302,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
           { content: 'KEDISIPLINAN & ABSENSI', styles: { fontStyle: 'bold', fillColor: [239, 246, 255], textColor: [30, 58, 138] } },
           { content: '-', styles: { halign: 'center', fillColor: [239, 246, 255], textColor: [148, 163, 184] } },
           { content: `${raporData.absensi.rataRata || '-'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [239, 246, 255], textColor: [30, 58, 138] } },
-          { content: `${raporData.absensi.rataRata >= 85 ? 'Disiplin' : 'Cukup'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [239, 246, 255], textColor: [30, 58, 138] } },
+          { content: getSubKategoriLabel(raporData.absensi.rataRata, 'absensi'), styles: { fontStyle: 'bold', halign: 'center', fillColor: [239, 246, 255], textColor: [30, 58, 138] } },
         ],
         [
           { content: '2a', styles: { halign: 'center', textColor: [148, 163, 184] } },
@@ -314,7 +346,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
           { content: 'PARTISIPASI KEGIATAN YAYASAN PONDOK DUTA', styles: { fontStyle: 'bold', fillColor: [236, 253, 245], textColor: [6, 78, 59] } },
           { content: '-', styles: { halign: 'center', fillColor: [236, 253, 245], textColor: [148, 163, 184] } },
           { content: `${raporData.yayasan.rataRata || '-'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [236, 253, 245], textColor: [6, 78, 59] } },
-          { content: `${raporData.yayasan.rataRata >= 85 ? 'Aktif' : 'Cukup'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [236, 253, 245], textColor: [6, 78, 59] } },
+          { content: getSubKategoriLabel(raporData.yayasan.rataRata, 'yayasan'), styles: { fontStyle: 'bold', halign: 'center', fillColor: [236, 253, 245], textColor: [6, 78, 59] } },
         ],
         [
           { content: '3a', styles: { halign: 'center', textColor: [148, 163, 184] } },
@@ -344,7 +376,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
           { content: `ADAB, ETIKA & KETELADANAN (${raporData.peerReviewCount} Rekan Penilai)`, styles: { fontStyle: 'bold', fillColor: [238, 242, 255], textColor: [49, 46, 129] } },
           { content: '-', styles: { halign: 'center', fillColor: [238, 242, 255], textColor: [148, 163, 184] } },
           { content: `${raporData.adab.rataRata || '-'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [238, 242, 255], textColor: [49, 46, 129] } },
-          { content: `${raporData.adab.rataRata >= 85 ? 'Terpuji' : 'Cukup'}`, styles: { fontStyle: 'bold', halign: 'center', fillColor: [238, 242, 255], textColor: [49, 46, 129] } },
+          { content: getSubKategoriLabel(raporData.adab.rataRata, 'adab'), styles: { fontStyle: 'bold', halign: 'center', fillColor: [238, 242, 255], textColor: [49, 46, 129] } },
         ],
         [
           { content: '4a', styles: { halign: 'center', textColor: [148, 163, 184] } },
@@ -411,7 +443,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
             styles: { halign: 'right', fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [15, 23, 42] }
           },
           {
-            content: `${raporData.jumlah}`,
+            content: `${raporData.jumlah > 0 ? raporData.jumlah : '-'}`,
             colSpan: 3,
             styles: { halign: 'center', fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [15, 23, 42], fontSize: 8.5 }
           }
@@ -425,12 +457,12 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
             styles: { halign: 'right', fontStyle: 'bold', fillColor: [88, 28, 135], textColor: [255, 255, 255] }
           },
           {
-            content: `${raporData.rata_rata}`,
+            content: `${raporData.rata_rata > 0 ? raporData.rata_rata : '-'}`,
             colSpan: 2,
             styles: { halign: 'center', fontStyle: 'bold', fillColor: [88, 28, 135], textColor: [255, 255, 255], fontSize: 9 }
           },
           {
-            content: `Kategori ${raporData.kategori}`,
+            content: raporData.rata_rata > 0 ? `Kategori ${raporData.kategori}` : '-',
             colSpan: 1,
             styles: { halign: 'center', fontStyle: 'bold', fillColor: [88, 28, 135], textColor: [253, 224, 71] }
           }
@@ -730,7 +762,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                     {raporData.supervisi.rataRata || '-'}
                   </td>
                   <td className="py-2 px-3 text-center border border-slate-200 text-purple-800">
-                    {raporData.supervisi.rataRata >= 85 ? 'Amat Baik' : 'Cukup'}
+                    {getSubKategoriLabel(raporData.supervisi.rataRata, 'supervisi')}
                   </td>
                 </tr>
                 <tr>
@@ -763,7 +795,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                     {raporData.absensi.rataRata || '-'}
                   </td>
                   <td className="py-2 px-3 text-center border border-slate-200 text-blue-800">
-                    {raporData.absensi.rataRata >= 85 ? 'Disiplin' : 'Cukup'}
+                    {getSubKategoriLabel(raporData.absensi.rataRata, 'absensi')}
                   </td>
                 </tr>
                 <tr>
@@ -811,7 +843,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                     {raporData.yayasan.rataRata || '-'}
                   </td>
                   <td className="py-2 px-3 text-center border border-slate-200 text-emerald-800">
-                    {raporData.yayasan.rataRata >= 85 ? 'Aktif' : 'Cukup'}
+                    {getSubKategoriLabel(raporData.yayasan.rataRata, 'yayasan')}
                   </td>
                 </tr>
                 <tr>
@@ -847,7 +879,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                     {raporData.adab.rataRata || '-'}
                   </td>
                   <td className="py-2 px-3 text-center border border-slate-200 text-indigo-800">
-                    {raporData.adab.rataRata >= 85 ? 'Terpuji' : 'Cukup'}
+                    {getSubKategoriLabel(raporData.adab.rataRata, 'adab')}
                   </td>
                 </tr>
                 <tr>
@@ -913,7 +945,7 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                     TOTAL JUMLAH SKOR KINERJA
                   </td>
                   <td colSpan={3} className="py-2.5 px-4 text-center font-mono font-black text-slate-900 border border-slate-300 text-sm">
-                    {raporData.jumlah}
+                    {raporData.jumlah > 0 ? raporData.jumlah : '-'}
                   </td>
                 </tr>
                 <tr className="bg-purple-900 text-white font-black text-sm">
@@ -921,10 +953,10 @@ export const CetakRaporTab: React.FC<CetakRaporTabProps> = ({
                     NILAI AKHIR RAPOR DIKTENDIK
                   </td>
                   <td colSpan={2} className="py-3 px-4 text-center font-mono text-lg border border-purple-900">
-                    {raporData.rata_rata}
+                    {raporData.rata_rata > 0 ? raporData.rata_rata : '-'}
                   </td>
                   <td className="py-3 px-4 text-center border border-purple-900 text-amber-300 font-black">
-                    Kategori {raporData.kategori}
+                    {raporData.rata_rata > 0 ? `Kategori ${raporData.kategori}` : '-'}
                   </td>
                 </tr>
               </tbody>

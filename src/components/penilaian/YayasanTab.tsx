@@ -1,7 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Building2, CheckCircle2, AlertCircle, Save, Lock, ShieldCheck } from 'lucide-react';
 import { User, SchoolConfig, SemesterType } from '../../types';
-import { penilaianService, YayasanRecord } from '../../db/penilaianService';
+import {
+  penilaianService,
+  YayasanRecord,
+  calculateAverageFilledScores,
+  isMatchingTeacherIdentity,
+} from '../../db/penilaianService';
 import { DecimalScoreInput } from './DecimalScoreInput';
 
 interface YayasanTabProps {
@@ -34,8 +39,12 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
     (t) => t.nip !== 'admin' && t.nama && t.nama.trim().length > 2 && !penilaianService.isHeadmaster(t, config)
   );
 
+  const resolvedCurrentUser =
+    (currentUser && allTeachers.find((t) => isMatchingTeacherIdentity(t.nip, currentUser, currentUser.nip_aliases))) ||
+    currentUser;
+
   const [selectedNip, setSelectedNip] = useState<string>(() => {
-    if (!canEdit && currentUser) return currentUser.nip;
+    if (!canEdit && resolvedCurrentUser) return resolvedCurrentUser.nip;
     return evaluatedTeachers[0]?.nip || '';
   });
 
@@ -120,19 +129,18 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
 
   const allYayasan = penilaianService.getAllYayasan(academicYear, semester);
 
-  const avgCurrent = [milad, talim, sosialisasi].some((v) => v > 0)
-    ? Math.round((([milad, talim, sosialisasi].reduce((a, b) => a + b, 0)) / 3) * 10) / 10
-    : 0;
+  const avgCurrent = calculateAverageFilledScores([milad, talim, sosialisasi]);
 
   // Data milik guru yang sedang login (untuk tampilan Guru saja)
-  const myRecord = currentUser
-    ? penilaianService.getYayasan(currentUser.nip, academicYear, semester)
+  const myRecord = resolvedCurrentUser
+    ? penilaianService.getYayasan(resolvedCurrentUser.nip, academicYear, semester)
     : undefined;
 
-  const myScores = myRecord ? [myRecord.milad, myRecord.talim, myRecord.sosialisasi] : [];
-  const myAvg = myScores.some((v) => v > 0)
-    ? Math.round((myScores.reduce((a, b) => a + b, 0) / 3) * 10) / 10
-    : 0;
+  const myAvg = calculateAverageFilledScores([
+    myRecord?.milad,
+    myRecord?.talim,
+    myRecord?.sosialisasi,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -175,7 +183,9 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">3a. Milad Yayasan</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-3xl font-black text-emerald-700">{myRecord?.milad ?? '-'}</span>
+                <span className="text-3xl font-black text-emerald-700">
+                  {myRecord && myRecord.milad > 0 ? myRecord.milad : '-'}
+                </span>
                 <span className="text-xs text-slate-400">/ 100</span>
               </div>
               <p className="text-[11px] text-slate-500">Partisipasi & kehadiran acara Milad Yayasan</p>
@@ -185,7 +195,9 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">3b. Ta'lim / Kajian Rutin</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-3xl font-black text-emerald-700">{myRecord?.talim ?? '-'}</span>
+                <span className="text-3xl font-black text-emerald-700">
+                  {myRecord && myRecord.talim > 0 ? myRecord.talim : '-'}
+                </span>
                 <span className="text-xs text-slate-400">/ 100</span>
               </div>
               <p className="text-[11px] text-slate-500">Keaktifan mengikuti pengajian & kajian Yayasan</p>
@@ -195,7 +207,9 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">3c. Sosialisasi Yayasan</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-3xl font-black text-emerald-700">{myRecord?.sosialisasi ?? '-'}</span>
+                <span className="text-3xl font-black text-emerald-700">
+                  {myRecord && myRecord.sosialisasi > 0 ? myRecord.sosialisasi : '-'}
+                </span>
                 <span className="text-xs text-slate-400">/ 100</span>
               </div>
               <p className="text-[11px] text-slate-500">Mendukung dan mempublikasikan agenda Yayasan</p>
@@ -209,7 +223,17 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
                 <span className="text-xs text-emerald-300">/ 100</span>
               </div>
               <p className="text-[11px] text-emerald-200 font-semibold">
-                {myAvg >= 91 ? 'Sangat Aktif' : myAvg >= 81 ? 'Aktif' : myAvg > 0 ? 'Cukup' : 'Belum Ada Data'}
+                {myAvg >= 91
+                  ? 'Amat Baik'
+                  : myAvg >= 86
+                    ? 'Baik Sekali'
+                    : myAvg >= 81
+                      ? 'Baik'
+                      : myAvg >= 71
+                        ? 'Cukup'
+                        : myAvg > 0
+                          ? 'Perlu Pembinaan'
+                          : 'Belum Ada Data'}
               </p>
             </div>
           </div>
@@ -327,7 +351,7 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
               {/* Rata-rata */}
               <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-emerald-950">Rata-rata Kegiatan Yayasan:</span>
-                <span className="text-sm font-black text-emerald-800">{avgCurrent}</span>
+                <span className="text-sm font-black text-emerald-800">{avgCurrent > 0 ? avgCurrent : '-'}</span>
               </div>
 
               {feedback && (
@@ -379,11 +403,8 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {evaluatedTeachers.map((t, idx) => {
-                    const rec = allYayasan.find((y) => y.target_nip === t.nip);
-                    const scores = rec ? [rec.milad, rec.talim, rec.sosialisasi] : [];
-                    const avg = scores.some((v) => v > 0)
-                      ? Math.round((scores.reduce((a, b) => a + b, 0) / 3) * 10) / 10
-                      : 0;
+                    const rec = allYayasan.find((y) => isMatchingTeacherIdentity(y.target_nip, t));
+                    const avg = calculateAverageFilledScores([rec?.milad, rec?.talim, rec?.sosialisasi]);
 
                     return (
                       <tr
@@ -395,9 +416,15 @@ export const YayasanTab: React.FC<YayasanTabProps> = ({
                           <span className="font-bold text-slate-900 block">{t.nama}</span>
                           <span className="text-[10px] text-slate-400 font-mono">{t.nip}</span>
                         </td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{rec?.milad ?? '-'}</td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{rec?.talim ?? '-'}</td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{rec?.sosialisasi ?? '-'}</td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
+                          {rec && rec.milad > 0 ? rec.milad : '-'}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
+                          {rec && rec.talim > 0 ? rec.talim : '-'}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
+                          {rec && rec.sosialisasi > 0 ? rec.sosialisasi : '-'}
+                        </td>
                         <td className="py-2.5 px-2 text-center font-mono font-black text-emerald-700 bg-emerald-50/30">
                           {avg > 0 ? avg : '-'}
                         </td>

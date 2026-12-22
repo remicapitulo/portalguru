@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Users, CheckCircle2, Search, Filter, Copy, Check, Info } from 'lucide-react';
-import { User, SemesterType } from '../../types';
+import { User, SchoolConfig, SemesterType } from '../../types';
 import { penilaianService } from '../../db/penilaianService';
 
 interface StatusPengisianTabProps {
@@ -8,6 +8,7 @@ interface StatusPengisianTabProps {
   academicYear: string;
   semester: SemesterType;
   refreshTrigger: number;
+  config?: SchoolConfig;
 }
 
 export const StatusPengisianTab: React.FC<StatusPengisianTabProps> = ({
@@ -15,15 +16,16 @@ export const StatusPengisianTab: React.FC<StatusPengisianTabProps> = ({
   academicYear,
   semester,
   refreshTrigger,
+  config,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'sudah' | 'belum'>('all');
   const [searchStatus, setSearchStatus] = useState<string>('');
   const [copiedNotification, setCopiedNotification] = useState(false);
 
   const participationList = useMemo(() => {
-    return penilaianService.getParticipationStatus(allTeachers, academicYear, semester);
+    return penilaianService.getParticipationStatus(allTeachers, academicYear, semester, config);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allTeachers, academicYear, semester, refreshTrigger]);
+  }, [allTeachers, academicYear, semester, config, refreshTrigger]);
 
   const filteredParticipation = useMemo(() => {
     return participationList.filter((item) => {

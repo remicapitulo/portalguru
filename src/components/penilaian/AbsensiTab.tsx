@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Clock, CheckCircle2, AlertCircle, Save, Lock, ShieldCheck } from 'lucide-react';
 import { User, SchoolConfig, SemesterType } from '../../types';
-import { penilaianService, AbsensiRecord } from '../../db/penilaianService';
+import {
+  penilaianService,
+  AbsensiRecord,
+  calculateAverageFilledScores,
+  getEflyerYearForPeriod,
+  isMatchingTeacherIdentity,
+} from '../../db/penilaianService';
 import { eflyerService } from '../../db/eflayerService';
 import { DecimalScoreInput } from './DecimalScoreInput';
 
@@ -35,21 +41,23 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
     (t) => t.nip !== 'admin' && t.nama && t.nama.trim().length > 2 && !penilaianService.isHeadmaster(t, config)
   );
 
+  const resolvedCurrentUser =
+    (currentUser && allTeachers.find((t) => isMatchingTeacherIdentity(t.nip, currentUser, currentUser.nip_aliases))) ||
+    currentUser;
+
   const [selectedNip, setSelectedNip] = useState<string>(() => {
-    if (!canEdit && currentUser) return currentUser.nip;
+    if (!canEdit && resolvedCurrentUser) return resolvedCurrentUser.nip;
     return evaluatedTeachers[0]?.nip || '';
   });
 
   const selectedTeacher = evaluatedTeachers.find((t) => t.nip === selectedNip) || null;
+  const eflyerYear = getEflyerYearForPeriod(academicYear, semester);
 
   const [eflyerVersion, setEflyerVersion] = useState(0);
 
-  // Tarik update data spreadsheet Eflyer saat komponen dibuka
+  // Dengarkan perubahan data Eflyer yang sudah disinkronkan di awal sesi / tombol sinkronisasi
   useEffect(() => {
-    eflyerService
-      .fetchSpreadsheetReports()
-      .then(() => setEflyerVersion((v) => v + 1))
-      .catch(() => {});
+    return eflyerService.subscribe(() => setEflyerVersion((v) => v + 1));
   }, []);
 
   const currentRecord = selectedNip
@@ -57,7 +65,7 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
     : undefined;
 
   // Nilai otomatis Rata Poin dari Update Eflayer (Terkunci & Tidak bisa diedit manual)
-  const autoEflyerPoin = selectedTeacher ? eflyerService.getTeacherAvgPoin(selectedTeacher) : 0;
+  const autoEflyerPoin = selectedTeacher ? eflyerService.getTeacherAvgPoin(selectedTeacher, eflyerYear) : 0;
 
   const [kehadiran, setKehadiran] = useState<number>(currentRecord?.kehadiran || 0);
   const [keterlambatan, setKeterlambatan] = useState<number>(currentRecord?.keterlambatan || 0);
@@ -93,7 +101,7 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
     setSelectedNip(nip);
     const rec = penilaianService.getAbsensi(nip, academicYear, semester);
     const teacherObj = evaluatedTeachers.find((t) => t.nip === nip) || null;
-    const autoPoin = teacherObj ? eflyerService.getTeacherAvgPoin(teacherObj) : 0;
+    const autoPoin = teacherObj ? eflyerService.getTeacherAvgPoin(teacherObj, eflyerYear) : 0;
     setKehadiran(rec?.kehadiran || 0);
     setKeterlambatan(rec?.keterlambatan || 0);
     setKepulangan(rec?.kepulangan || 0);
@@ -147,22 +155,36 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
   };
 
   const allAbsensi = penilaianService.getAllAbsensi(academicYear, semester);
+  const hasCachedEflyerReports = eflyerService.getCachedReports().length > 0;
 
-  const avgCurrent = [kehadiran, keterlambatan, kepulangan, doaBersama, shareEflyer].some((v) => v > 0)
-    ? Math.round(
-        (([kehadiran, keterlambatan, kepulangan, doaBersama, shareEflyer].reduce((a, b) => a + b, 0)) / 5) * 10
-      ) / 10
-    : 0;
+  const avgCurrent = calculateAverageFilledScores([
+    kehadiran,
+    keterlambatan,
+    kepulangan,
+    doaBersama,
+    shareEflyer,
+  ]);
 
   // Data milik guru yang sedang login (untuk tampilan Guru saja)
-  const myRecord = currentUser
-    ? penilaianService.getAbsensi(currentUser.nip, academicYear, semester)
+  const myRecord = resolvedCurrentUser
+    ? penilaianService.getAbsensi(resolvedCurrentUser.nip, academicYear, semester)
     : undefined;
 
-  const myScores = myRecord ? [myRecord.kehadiran, myRecord.keterlambatan, myRecord.kepulangan, myRecord.doa_bersama, myRecord.share_eflayer] : [];
-  const myAvg = myScores.some((v) => v > 0)
-    ? Math.round((myScores.reduce((a, b) => a + b, 0) / 5) * 10) / 10
+  const myAutoEflyerPoin = resolvedCurrentUser
+    ? eflyerService.getTeacherAvgPoin(resolvedCurrentUser, eflyerYear)
     : 0;
+  const myEffectiveShareEflyer =
+    hasCachedEflyerReports || myAutoEflyerPoin > 0
+      ? myAutoEflyerPoin
+      : (myRecord?.share_eflayer || 0);
+
+  const myAvg = calculateAverageFilledScores([
+    myRecord?.kehadiran,
+    myRecord?.keterlambatan,
+    myRecord?.kepulangan,
+    myRecord?.doa_bersama,
+    myEffectiveShareEflyer,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -205,7 +227,9 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
             <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">2a. Kehadiran</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-2xl font-black text-blue-700">{myRecord?.kehadiran ?? '-'}</span>
+                <span className="text-2xl font-black text-blue-700">
+                  {myRecord && myRecord.kehadiran > 0 ? myRecord.kehadiran : '-'}
+                </span>
                 <span className="text-[10px] text-slate-400">/ 100</span>
               </div>
               <p className="text-[10px] text-slate-500">Presensi kehadiran jam dinas</p>
@@ -215,7 +239,9 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
             <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">2b. Keterlambatan</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-2xl font-black text-blue-700">{myRecord?.keterlambatan ?? '-'}</span>
+                <span className="text-2xl font-black text-blue-700">
+                  {myRecord && myRecord.keterlambatan > 0 ? myRecord.keterlambatan : '-'}
+                </span>
                 <span className="text-[10px] text-slate-400">/ 100</span>
               </div>
               <p className="text-[10px] text-slate-500">Ketepatan jam masuk dinas</p>
@@ -225,7 +251,9 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
             <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">2c. Kepulangan</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-2xl font-black text-blue-700">{myRecord?.kepulangan ?? '-'}</span>
+                <span className="text-2xl font-black text-blue-700">
+                  {myRecord && myRecord.kepulangan > 0 ? myRecord.kepulangan : '-'}
+                </span>
                 <span className="text-[10px] text-slate-400">/ 100</span>
               </div>
               <p className="text-[10px] text-slate-500">Ketaatan jam kepulangan</p>
@@ -235,7 +263,9 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
             <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">2d. Doa Bersama</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-2xl font-black text-blue-700">{myRecord?.doa_bersama ?? '-'}</span>
+                <span className="text-2xl font-black text-blue-700">
+                  {myRecord && myRecord.doa_bersama > 0 ? myRecord.doa_bersama : '-'}
+                </span>
                 <span className="text-[10px] text-slate-400">/ 100</span>
               </div>
               <p className="text-[10px] text-slate-500">Doa pagi & briefing bersama</p>
@@ -245,7 +275,9 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
             <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs space-y-1">
               <span className="text-[10px] font-bold text-slate-400 uppercase block">2e. Share Eflyer</span>
               <div className="flex items-baseline gap-1">
-                <span className="text-2xl font-black text-blue-700">{myRecord?.share_eflayer ?? '-'}</span>
+                <span className="text-2xl font-black text-blue-700">
+                  {myEffectiveShareEflyer > 0 ? myEffectiveShareEflyer : '-'}
+                </span>
                 <span className="text-[10px] text-slate-400">/ 100</span>
               </div>
               <p className="text-[10px] text-slate-500">Publikasi flyer sekolah</p>
@@ -259,7 +291,17 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
                 <span className="text-[10px] text-blue-300">/ 100</span>
               </div>
               <p className="text-[10px] text-blue-200">
-                {myAvg >= 91 ? 'Sangat Baik' : myAvg >= 81 ? 'Baik' : myAvg > 0 ? 'Cukup' : 'Belum Ada Data'}
+                {myAvg >= 91
+                  ? 'Amat Baik'
+                  : myAvg >= 86
+                    ? 'Baik Sekali'
+                    : myAvg >= 81
+                      ? 'Baik'
+                      : myAvg >= 71
+                        ? 'Cukup'
+                        : myAvg > 0
+                          ? 'Perlu Pembinaan'
+                          : 'Belum Ada Data'}
               </p>
             </div>
           </div>
@@ -427,7 +469,7 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
               {/* Rata-rata Absensi */}
               <div className="p-3 bg-blue-50 rounded-xl border border-blue-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-blue-900">Rata-rata Absensi:</span>
-                <span className="text-sm font-black text-blue-800">{avgCurrent}</span>
+                <span className="text-sm font-black text-blue-800">{avgCurrent > 0 ? avgCurrent : '-'}</span>
               </div>
 
               {feedback && (
@@ -481,15 +523,19 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {evaluatedTeachers.map((t, idx) => {
-                    const rec = allAbsensi.find((a) => a.target_nip === t.nip);
-                    const autoPoin = eflyerService.getTeacherAvgPoin(t);
-                    const effectiveEflyer = (rec && rec.share_eflayer > 0) ? rec.share_eflayer : autoPoin;
-                    const scores = rec
-                      ? [rec.kehadiran, rec.keterlambatan, rec.kepulangan, rec.doa_bersama, effectiveEflyer]
-                      : [0, 0, 0, 0, effectiveEflyer];
-                    const avg = scores.some((v) => v > 0)
-                      ? Math.round((scores.reduce((a, b) => a + b, 0) / 5) * 10) / 10
-                      : 0;
+                    const rec = allAbsensi.find((a) => isMatchingTeacherIdentity(a.target_nip, t));
+                    const autoPoin = eflyerService.getTeacherAvgPoin(t, eflyerYear);
+                    const effectiveEflyer =
+                      hasCachedEflyerReports || autoPoin > 0
+                        ? autoPoin
+                        : (rec?.share_eflayer || 0);
+                    const avg = calculateAverageFilledScores([
+                      rec?.kehadiran,
+                      rec?.keterlambatan,
+                      rec?.kepulangan,
+                      rec?.doa_bersama,
+                      effectiveEflyer,
+                    ]);
 
                     return (
                       <tr
@@ -501,18 +547,29 @@ export const AbsensiTab: React.FC<AbsensiTabProps> = ({
                           <span className="font-bold text-slate-900 block">{t.nama}</span>
                           <span className="text-[10px] text-slate-400 font-mono">{t.nip}</span>
                         </td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{rec?.kehadiran ?? '-'}</td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{rec?.keterlambatan ?? '-'}</td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{rec?.kepulangan ?? '-'}</td>
-                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">{rec?.doa_bersama ?? '-'}</td>
                         <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
-                          {rec && rec.share_eflayer > 0 ? (
-                            <span>{rec.share_eflayer}</span>
-                          ) : (
-                            <span className="text-blue-700 font-bold inline-flex items-center gap-0.5" title={`Otomatis dari Rata Poin Update Eflayer: ${autoPoin}`}>
-                              {effectiveEflyer > 0 ? effectiveEflyer : 0}
+                          {rec && rec.kehadiran > 0 ? rec.kehadiran : '-'}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
+                          {rec && rec.keterlambatan > 0 ? rec.keterlambatan : '-'}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
+                          {rec && rec.kepulangan > 0 ? rec.kepulangan : '-'}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
+                          {rec && rec.doa_bersama > 0 ? rec.doa_bersama : '-'}
+                        </td>
+                        <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-800">
+                          {effectiveEflyer > 0 ? (
+                            <span
+                              className="text-blue-700 font-bold inline-flex items-center gap-0.5"
+                              title={`Otomatis dari Rata Poin Update Eflayer (${eflyerYear}): ${autoPoin}`}
+                            >
+                              {effectiveEflyer}
                               <span className="text-[9px] text-blue-500 font-sans font-normal">(auto)</span>
                             </span>
+                          ) : (
+                            '-'
                           )}
                         </td>
                         <td className="py-2.5 px-2 text-center font-mono font-black text-blue-700 bg-blue-50/30">

@@ -188,7 +188,7 @@ class FlexibleDatabaseService {
               const cleanNip = String(u.nip || '').trim().toLowerCase();
               const cleanName = String(u.nama || '').trim().toLowerCase();
 
-              if (cleanNip && cleanNip !== 'admin') {
+              if (cleanNip) {
                 if (seenNips.has(cleanNip)) {
                   needsResave = true;
                   continue;
@@ -196,7 +196,7 @@ class FlexibleDatabaseService {
                 seenNips.add(cleanNip);
               }
 
-              if (cleanName && cleanName !== 'guru' && cleanName !== 'administrator sekolah') {
+              if (cleanName && cleanName !== 'guru') {
                 if (seenNames.has(cleanName)) {
                   needsResave = true;
                   continue;
@@ -408,7 +408,13 @@ class FlexibleDatabaseService {
 
   public getTeachers(): User[] {
     return this.db.users
-      .filter((u) => u && u.nip && u.nip.toLowerCase() !== 'admin' && u.nama && u.nama.trim().toLowerCase() !== 'guru' && u.nama.trim() !== '')
+      .filter((u) => {
+        if (!u || !u.nip || !u.nama) return false;
+        const cleanNip = u.nip.trim().toLowerCase();
+        const cleanRole = String(u.role || '').trim().toLowerCase();
+        const cleanName = u.nama.trim().toLowerCase();
+        return cleanNip !== '' && cleanNip !== 'admin' && cleanRole !== 'administrator' && cleanName !== '' && cleanName !== 'guru';
+      })
       .sort((a, b) => (a.nama || '').localeCompare(b.nama || '', 'id', { sensitivity: 'base' }));
   }
 
@@ -430,13 +436,11 @@ class FlexibleDatabaseService {
       for (const u of valid) {
         const cleanNip = u.nip.trim().toLowerCase();
         const cleanName = u.nama.trim().toLowerCase();
-        if (cleanNip !== 'admin') {
-          if (seenNips.has(cleanNip) || seenNames.has(cleanName)) {
-            continue;
-          }
-          seenNips.add(cleanNip);
-          seenNames.add(cleanName);
+        if (seenNips.has(cleanNip) || seenNames.has(cleanName)) {
+          continue;
         }
+        seenNips.add(cleanNip);
+        seenNames.add(cleanName);
         deduplicated.push(u);
       }
 
@@ -515,6 +519,14 @@ class FlexibleDatabaseService {
       const normRadius = normalizeRadiusMeter(sanitized.piket_radius_meter);
       if (normRadius !== null) sanitized.piket_radius_meter = normRadius;
     }
+    let hasChanged = false;
+    for (const key of Object.keys(sanitized) as Array<keyof SchoolConfig>) {
+      if (this.db.config[key] !== sanitized[key]) {
+        hasChanged = true;
+        break;
+      }
+    }
+    if (!hasChanged) return;
     this.db.config = { ...this.db.config, ...sanitized };
     this.saveToStorage();
   }

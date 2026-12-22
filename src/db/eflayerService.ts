@@ -167,15 +167,47 @@ export class EflyerService {
   private static instance: EflyerService;
   private lastSheetFetchAt = 0;
   private lastSheetReports: EflyerReport[] | null = null;
+  private fetchedThisSession = false;
+  private dataVersion = 0;
+  private listeners = new Set<() => void>();
+  private combinedCache: {
+    sheetRef: EflyerReport[];
+    version: number;
+    result: EflyerReport[];
+  } | null = null;
   private cachedLocalReports: EflyerReport[] | null = null;
   private cachedOverrides: EflyerOverridesStore | null = null;
   private cachedFpMap: Record<string, ImageFingerprint> | null = null;
   private inFlightSheetPromise: Promise<{ success: boolean; data: EflyerReport[]; message?: string }> | null = null;
   private parsedMetaCache = new WeakMap<EflyerReport, { year: number; month: number; nameLower: string; nameTokens: string[] }>();
 
+  public hasFetchedThisSession(): boolean {
+    return this.fetchedThisSession;
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    this.listeners.forEach((cb) => {
+      try {
+        cb();
+      } catch {
+        // Ignore listener errors
+      }
+    });
+  }
+
   public invalidateCache(scriptUrl?: string, spreadsheetId?: string): void {
     this.lastSheetFetchAt = 0;
+    this.fetchedThisSession = false;
     this.lastSheetReports = null;
+    this.dataVersion += 1;
+    this.combinedCache = null;
     const activeSheetId = spreadsheetId || dbService.getConfig().eflayer_spreadsheet_id || EFLAYER_SPREADSHEET_ID;
     invalidateServerGasCache(`https://docs.google.com/spreadsheets/d/${activeSheetId}/gviz/tq`);
     const activeScriptUrl = scriptUrl || dbService.getConfig().eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL;
@@ -429,6 +461,8 @@ export class EflyerService {
     };
     list.unshift(newReport);
     this.cachedLocalReports = list;
+    this.dataVersion += 1;
+    this.combinedCache = null;
 
     // 1. Coba simpan normal
     try {
@@ -521,6 +555,8 @@ export class EflyerService {
       };
     });
     this.cachedLocalReports = list;
+    this.dataVersion += 1;
+    this.combinedCache = null;
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(list));
     } catch {
@@ -620,11 +656,12 @@ export class EflyerService {
     }
   }
 
-  // Fetch live reports from Google Spreadsheet Form Responses 1 (with 2-min TTL & in-flight deduplication)
+  // Fetch live reports from Google Spreadsheet Form Responses 1 (session-scoped cache unless force=true)
   public async fetchSpreadsheetReports(options?: { force?: boolean; ttlMs?: number }): Promise<{ success: boolean; data: EflyerReport[]; message?: string }> {
-    const ttlMs = options?.ttlMs ?? 120000;
-    if (!options?.force && this.lastSheetReports && Date.now() - this.lastSheetFetchAt < ttlMs) {
-      return { success: true, data: this.lastSheetReports };
+    if (!options?.force && this.lastSheetReports && this.fetchedThisSession) {
+      if (options?.ttlMs === undefined || Date.now() - this.lastSheetFetchAt < options.ttlMs) {
+        return { success: true, data: this.lastSheetReports };
+      }
     }
 
     if (!options?.force && this.inFlightSheetPromise) {
@@ -723,6 +760,10 @@ export class EflyerService {
 
             this.lastSheetReports = parsedReports;
             this.lastSheetFetchAt = Date.now();
+            this.fetchedThisSession = true;
+            this.dataVersion += 1;
+            this.combinedCache = null;
+            this.notify();
             return { success: true, data: parsedReports };
           }
         }
@@ -746,6 +787,10 @@ export class EflyerService {
           }
           this.lastSheetReports = gasJson.data;
           this.lastSheetFetchAt = Date.now();
+          this.fetchedThisSession = true;
+          this.dataVersion += 1;
+          this.combinedCache = null;
+          this.notify();
           return { success: true, data: gasJson.data };
         }
       } catch (gasErr) {
@@ -910,6 +955,8 @@ export class EflyerService {
 
   private saveOverrides(store: EflyerOverridesStore): void {
     this.cachedOverrides = store;
+    this.dataVersion += 1;
+    this.combinedCache = null;
     try {
       localStorage.setItem(OVERRIDES_STORAGE_KEY, JSON.stringify(store));
     } catch {
@@ -1131,6 +1178,8 @@ export class EflyerService {
         bukti2Fp: updates.bukti2Fp ?? localList[localIdx].bukti2Fp,
       };
       this.cachedLocalReports = localList;
+      this.dataVersion += 1;
+      this.combinedCache = null;
       try {
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(localList));
       } catch {
@@ -1230,6 +1279,8 @@ export class EflyerService {
       (r) => r.id !== target.id && this.getReportStableKey(r) !== stableKey
     );
     this.cachedLocalReports = localList;
+    this.dataVersion += 1;
+    this.combinedCache = null;
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(localList));
     } catch {
@@ -1283,9 +1334,22 @@ export class EflyerService {
   }
 
   public getCombinedReports(sheetData: EflyerReport[]): EflyerReport[] {
+    if (
+      this.combinedCache &&
+      this.combinedCache.sheetRef === sheetData &&
+      this.combinedCache.version === this.dataVersion
+    ) {
+      return this.combinedCache.result;
+    }
     const local = this.getLocalReports();
     const combined = this.deduplicateReports([...sheetData, ...local]);
-    return this.applyOverrides(combined);
+    const result = this.applyOverrides(combined);
+    this.combinedCache = {
+      sheetRef: sheetData,
+      version: this.dataVersion,
+      result,
+    };
+    return result;
   }
 
   // Get all reports combined (local + spreadsheet, deduplicated)

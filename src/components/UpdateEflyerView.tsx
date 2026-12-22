@@ -56,13 +56,14 @@ import {
   serializeFingerprint,
   areFingerprintsSameImage,
 } from '../utils/imageFingerprint';
-import { isAdminOrKepsek, isWakasekRole, isHeadmasterUser, isStrictAdmin } from '../utils/roles';
+import { isAdminOrKepsek, isWakasekRole, isHeadmasterUser } from '../utils/roles';
 
 interface UpdateEflyerViewProps {
   currentUser: User | null;
   db: AppDatabase;
   config: SchoolConfig;
   requestedTab?: { tab: 'form' | 'progress' | 'exemptions'; nonce: number } | null;
+  onActiveTabChange?: (tab: 'form' | 'progress' | 'exemptions') => void;
   onOpenEflyerSettings?: () => void;
 }
 
@@ -149,11 +150,11 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
   db,
   config,
   requestedTab,
+  onActiveTabChange,
   onOpenEflyerSettings,
 }) => {
   const isAdmin = isAdminOrKepsek(currentUser, config);
   const isWakasek = isWakasekRole(currentUser, config);
-  const isStrictAdminUser = isStrictAdmin(currentUser);
   const canViewAllMatrix = isAdmin || isWakasek;
 
   const EFLAYER_SUBTAB_KEY = 'portal_guru_eflayer_subtab';
@@ -178,7 +179,8 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     } catch {
       // Ignore storage errors
     }
-  }, [activeTab]);
+    onActiveTabChange?.(activeTab);
+  }, [activeTab, onActiveTabChange]);
 
   useEffect(() => {
     if (!requestedTab?.tab) return;
@@ -190,8 +192,10 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       return () => window.clearTimeout(tid);
     }
   }, [requestedTab, canViewAllMatrix]);
-  const [reports, setReports] = useState<EflyerReport[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [reports, setReports] = useState<EflyerReport[]>(() => eflyerService.getCachedReports());
+  const [loading, setLoading] = useState<boolean>(
+    () => !eflyerService.hasFetchedThisSession() && eflyerService.getCachedReports().length === 0
+  );
   const [refreshing, setRefreshing] = useState(false);
 
   // Form State
@@ -297,12 +301,10 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     return teachers.filter((t) => isHeadmasterUser(t, config));
   }, [teachers, config]);
 
-  // Pada "Matriks Laporan Eflayer Seluruh Guru", nama Kepala Sekolah disembunyikan dari tampilan Wakasek/non-Admin.
-  // Hanya akun Admin yang dapat melihat Kepala Sekolah pada daftar matriks.
+  // Pada "Matriks Laporan Eflayer Seluruh Guru" dan rekap laporan, guru yang menjadi Kepala Sekolah disembunyikan.
   const matrixTeachers = useMemo(() => {
-    if (isStrictAdminUser) return teachers;
     return teachers.filter((t) => !isHeadmasterUser(t, config));
-  }, [teachers, isStrictAdminUser, config]);
+  }, [teachers, config]);
 
   const allExemptions = useMemo(() => {
     return eflyerService.getExemptions();
@@ -331,42 +333,51 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       const settingsRes = await spreadsheetService.fetchSettings({ force });
       const rawEx = settingsRes?.success && settingsRes.data ? settingsRes.data.eflayer_exemptions_json : undefined;
       if (typeof rawEx === 'string' && rawEx.trim() !== '') {
-        dbService.updateConfig({ eflayer_exemptions_json: rawEx.trim() });
-        setExemptionRevision((v) => v + 1);
+        const trimmed = rawEx.trim();
+        const current = (dbService.getConfig().eflayer_exemptions_json || '').trim();
+        if (trimmed !== current) {
+          dbService.updateConfig({ eflayer_exemptions_json: trimmed });
+          setExemptionRevision((v) => v + 1);
+        }
       }
     } catch {
       // Ignore background settings sync error
     }
   };
 
-  // Load initial reports
-  const loadData = async () => {
-    setLoading(true);
-    setSyncError(null);
-    try {
-      const [sheetRes] = await Promise.all([
-        eflyerService.fetchSpreadsheetReports(),
-        syncRemoteExemptions(false),
-      ]);
-      if (sheetRes.success) {
-        setReports(eflyerService.getCombinedReports(sheetRes.data));
-        setSyncError(null);
-      } else {
-        setReports(eflyerService.getCombinedReports([]));
-        if (sheetRes.message) {
-          setSyncError(sheetRes.message);
-        }
-      }
-    } catch (e: any) {
-      console.warn('Error loading reports:', e);
-      setSyncError(e?.message || 'Gagal memuat data dari Spreadsheet');
-    } finally {
+  // Load initial reports ONLY if the one-time startup session sync hasn't completed yet
+  useEffect(() => {
+    const unsubscribe = eflyerService.subscribe(() => {
+      setReports(eflyerService.getCachedReports());
+      setLoading(false);
+    });
+
+    if (!eflyerService.hasFetchedThisSession()) {
+      eflyerService
+        .fetchSpreadsheetReports()
+        .then((sheetRes) => {
+          if (sheetRes.success) {
+            setReports(eflyerService.getCombinedReports(sheetRes.data));
+            setSyncError(null);
+          } else {
+            setReports(eflyerService.getCachedReports());
+            if (sheetRes.message) {
+              setSyncError(sheetRes.message);
+            }
+          }
+        })
+        .catch((e: any) => {
+          console.warn('Error loading reports:', e);
+          setSyncError(e?.message || 'Gagal memuat data dari Spreadsheet');
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+    } else {
       setLoading(false);
     }
-  };
 
-  useEffect(() => {
-    loadData();
+    return unsubscribe;
   }, []);
 
   const handleRefresh = async () => {
@@ -840,11 +851,11 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     return map;
   }, [teachers, reports, fpRevision]);
 
-  // Log of all reports (for Admin/Wakasek Log view; non-Admin tidak melihat laporan Kepala Sekolah)
+  // Log of all reports (guru yang menjadi Kepala Sekolah disembunyikan dari tampilan laporan)
   const filteredReportsLog = useMemo(() => {
     return reports
       .filter((r) => {
-        if (!isStrictAdminUser && headmasterUsers.some((hm) => eflyerService.isReportForUser(r, hm))) {
+        if (headmasterUsers.some((hm) => eflyerService.isReportForUser(r, hm))) {
           return false;
         }
         const parsed = eflyerService.parseDate(r.tanggal_update || r.timestamp);
@@ -866,7 +877,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           isFutureDate: eflyerService.isFutureReport(r),
         };
       });
-  }, [reports, selectedYear, filterMonth, searchTerm, annotatedLookupMap, isStrictAdminUser, headmasterUsers]);
+  }, [reports, selectedYear, filterMonth, searchTerm, annotatedLookupMap, headmasterUsers]);
 
   // Dynamic annotated reports for Proof List Modal
   const proofModalAnnotatedReports = useMemo(() => {

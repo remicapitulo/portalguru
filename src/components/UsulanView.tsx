@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Lightbulb,
   Send,
@@ -24,6 +24,7 @@ import { isAdminOrKepsek } from '../utils/roles';
 interface UsulanViewProps {
   currentUser: User | null;
   usulanList: UsulanItem[];
+  openFormNonce?: number;
 }
 
 const WIB_TIMEZONE = 'Asia/Jakarta';
@@ -175,11 +176,17 @@ const formatTanggapanDateTime = (raw?: string | null): string => {
 export const UsulanView: React.FC<UsulanViewProps> = ({
   currentUser,
   usulanList,
+  openFormNonce,
 }) => {
   const isAdmin = isAdminOrKepsek(currentUser);
 
   // Form modal & states
   const [formModalOpen, setFormModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!openFormNonce) return;
+    setFormModalOpen(true);
+  }, [openFormNonce]);
   const [isiUsulan, setIsiUsulan] = useState('');
   const [kategori, setKategori] = useState<UsulanKategori>('Usulan Program');
   const [submitting, setSubmitting] = useState(false);

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   Plus,
@@ -35,6 +35,7 @@ interface KaldikViewProps {
   currentUser: User | null;
   config: SchoolConfig;
   events: AcademicEvent[];
+  openAddNonce?: number;
 }
 
 const MAX_KALDIK_FILE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -63,6 +64,7 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
   currentUser,
   config,
   events,
+  openAddNonce,
 }) => {
   const isAdmin = isAdminOrKepsek(currentUser, config);
   const [searchTerm, setSearchTerm] = useState('');
@@ -155,6 +157,12 @@ export const KaldikView: React.FC<KaldikViewProps> = ({
     resetModalFileState();
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (!openAddNonce) return;
+    handleOpenAdd();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openAddNonce]);
 
   const handleOpenEdit = (evt: AcademicEvent) => {
     setEditingEvent(evt);
