@@ -19,7 +19,7 @@ import {
   penilaianService,
   DEFAULT_PENILAIAN_APPS_SCRIPT_URL,
 } from '../db/penilaianService';
-import { isAdminOrKepsek, isWakasekRole, isHeadmasterUser } from '../utils/roles';
+import { isAdminOrKepsek, isWakasekRole, isHeadmasterUser, isBKSubjectOrTeacher } from '../utils/roles';
 import { DecimalScoreInput } from './penilaian/DecimalScoreInput';
 
 const isSameNip = (a?: string | null, b?: string | null): boolean => {
@@ -104,7 +104,7 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // Daftar guru mapel yang dinilai (Kepala Sekolah, Admin, Tendik & OB dikecualikan)
+  // Daftar guru mapel yang dinilai (Kepala Sekolah, Admin, Tendik, OB & BK dikecualikan)
   const teachingStaff = useMemo(() => {
     return allTeachers.filter((t) => {
       const roleLower = (t.role || '').toLowerCase().trim();
@@ -120,6 +120,9 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
         return false;
       }
       if (isHeadmasterUser(t, config) || penilaianService.isHeadmaster(t, config)) {
+        return false;
+      }
+      if (isBKSubjectOrTeacher(t)) {
         return false;
       }
       return true;
@@ -272,6 +275,14 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
       ? (currentUser?.mapel || selectedTeacher.mapel || mapelInput || 'Guru Mapel').trim()
       : (mapelInput.trim() || selectedTeacher.mapel || 'Guru Mapel');
 
+    if (isBKSubjectOrTeacher(selectedTeacher) || isBKSubjectOrTeacher(cleanMapel)) {
+      setFeedback({
+        type: 'error',
+        text: 'Nilai Mata Pelajaran BK / Bimbingan Konseling ditiadakan karena tidak termasuk acuan.',
+      });
+      return;
+    }
+
     setSaving(true);
     setFeedback(null);
     try {
@@ -343,7 +354,11 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
       : teachingStaff.filter((t) => currentUser && isSameNip(t.nip, currentUser.nip));
 
     const effectiveTeachers =
-      !canManageAll && baseTeachers.length === 0 && currentUser && !isHeadmasterUser(currentUser, config)
+      !canManageAll &&
+      baseTeachers.length === 0 &&
+      currentUser &&
+      !isHeadmasterUser(currentUser, config) &&
+      !isBKSubjectOrTeacher(currentUser)
         ? [currentUser]
         : baseTeachers;
 
@@ -400,7 +415,11 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
       : teachingStaff.filter((t) => currentUser && isSameNip(t.nip, currentUser.nip));
 
     const effectiveTeachers =
-      !canManageAll && baseTeachers.length === 0 && currentUser && !isHeadmasterUser(currentUser, config)
+      !canManageAll &&
+      baseTeachers.length === 0 &&
+      currentUser &&
+      !isHeadmasterUser(currentUser, config) &&
+      !isBKSubjectOrTeacher(currentUser)
         ? [currentUser]
         : baseTeachers;
 
@@ -456,7 +475,7 @@ export const NilaiMuridView: React.FC<NilaiMuridViewProps> = ({
               Nilai Mapel
             </h1>
             <p className="text-xs sm:text-sm text-teal-100/85 max-w-3xl leading-relaxed">
-              Rekap nilai rata-rata hasil belajar murid per mata pelajaran untuk Kelas 7, 8, dan 9 (Semester 1 &amp; 2) yang terhubung ke sheet <code className="bg-white/10 px-1.5 py-0.5 rounded font-mono text-[11px]">Nilai_Rata_Murid</code> serta otomatis menjadi acuan Analisis PKG.
+              Rekap nilai rata-rata hasil belajar murid per mata pelajaran untuk Kelas 7, 8, dan 9 (Semester 1 &amp; 2) sebagai acuan Analisis PKG.
             </p>
           </div>
 

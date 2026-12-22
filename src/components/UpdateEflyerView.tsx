@@ -47,15 +47,10 @@ import {
   getDrivePreviewEmbedUrl,
   extractDriveFileId,
   DUPLICATE_REJECTION_EFFECTIVE_DATE,
+  normalizeOriginalFilename,
 } from '../db/eflayerService';
 import { spreadsheetService } from '../db/spreadsheetService';
 import { dbService } from '../db/storage';
-import {
-  ImageFingerprint,
-  computeImageFingerprint,
-  serializeFingerprint,
-  areFingerprintsSameImage,
-} from '../utils/imageFingerprint';
 import { isAdminOrKepsek, isWakasekRole, isHeadmasterUser } from '../utils/roles';
 
 interface UpdateEflyerViewProps {
@@ -81,9 +76,7 @@ interface EflyerFormEntry {
   id: string;
   tanggalUpdate: string;
   bukti1: string;
-  bukti2: string;
-  bukti1Fp?: ImageFingerprint;
-  bukti2Fp?: ImageFingerprint;
+  bukti1Name: string;
 }
 
 const getTodayDateString = (): string => {
@@ -98,7 +91,7 @@ const createEflyerEntry = (tanggalUpdate = getTodayDateString()): EflyerFormEntr
   id: `efl-entry-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
   tanggalUpdate,
   bukti1: '',
-  bukti2: '',
+  bukti1Name: '',
 });
 
 // Helper kompresi gambar berbasis HTML5 Canvas untuk mencegah batas kuota localStorage
@@ -204,9 +197,9 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>(['Status WA']);
   const [customPlatform, setCustomPlatform] = useState<string>('');
 
-  // Multi-date entries (1..5 tanggal update, masing-masing 2 kotak bukti: Kotak 1 wajib, Kotak 2 pilihan)
+  // Multi-date entries (1..5 tanggal update, masing-masing 1 bukti screenshot wajib)
   const [entries, setEntries] = useState<EflyerFormEntry[]>(() => [createEflyerEntry()]);
-  const [compressingTarget, setCompressingTarget] = useState<{ entryId: string; boxNum: 1 | 2 } | null>(null);
+  const [compressingTarget, setCompressingTarget] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitProgress, setSubmitProgress] = useState<{ current: number; total: number } | null>(null);
@@ -243,19 +236,14 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     }
   }, [availableYears, selectedYear]);
   
-  // Fingerprint revision trigger so background Drive hashing refreshes duplicate annotations
-  const [fpRevision, setFpRevision] = useState(0);
-
   // Edit & Delete Modal State
   const [editingReport, setEditingReport] = useState<EflyerReport | null>(null);
   const [editTanggal, setEditTanggal] = useState('');
   const [editPlatforms, setEditPlatforms] = useState<string[]>(['Status WA']);
   const [editCustomPlatform, setEditCustomPlatform] = useState('');
   const [editBukti1, setEditBukti1] = useState('');
-  const [editBukti2, setEditBukti2] = useState('');
-  const [editBukti1Fp, setEditBukti1Fp] = useState<ImageFingerprint | undefined>(undefined);
-  const [editBukti2Fp, setEditBukti2Fp] = useState<ImageFingerprint | undefined>(undefined);
-  const [editCompressing, setEditCompressing] = useState<1 | 2 | null>(null);
+  const [editBukti1Name, setEditBukti1Name] = useState('');
+  const [editCompressing, setEditCompressing] = useState<boolean>(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState('');
   const [actionToast, setActionToast] = useState<string | null>(null);
@@ -432,16 +420,15 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     );
   };
 
-  const handleClearEntryProof = (entryId: string, boxNum: 1 | 2) => {
+  const handleClearEntryProof = (entryId: string) => {
     setErrorMessage('');
     setEntries((prev) =>
       prev.map((item) =>
         item.id === entryId
           ? {
               ...item,
-              ...(boxNum === 1
-                ? { bukti1: '', bukti1Fp: undefined }
-                : { bukti2: '', bukti2Fp: undefined }),
+              bukti1: '',
+              bukti1Name: '',
             }
           : item
       )
@@ -456,61 +443,64 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     return selectedTeacherName ? { id: selectedTeacherName, nama: selectedTeacherName, nip: selectedTeacherNip || '', role: 'Guru' } as User : null;
   };
 
-  // Convert, Compress & Reject Duplicate Images immediately on upload
-  const handleFileUpload = async (file: File, entryId: string, boxNum: 1 | 2) => {
+  // Convert, Compress & Reject Duplicate Screenshot (prioritizing original filename)
+  const handleFileUpload = async (file: File, entryId: string) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setErrorMessage('Mohon unggah berkas berupa gambar (JPG, PNG, WEBP).');
       return;
     }
 
+    const originalFileName = (file.name || '').trim();
+    const normCandidateName = normalizeOriginalFilename(originalFileName);
+
     setErrorMessage('');
-    setCompressingTarget({ entryId, boxNum });
+    setCompressingTarget(entryId);
 
     try {
       const compressedDataUrl = await compressImage(file, 1200, 1200, 0.75);
-      const fp = await computeImageFingerprint(compressedDataUrl);
       const targetTeacher = resolveFormTargetTeacher();
 
-      // 1. Check against other entries/boxes in the current multi-upload form
+      // 1. Check against other entries in the current multi-upload form
       for (let i = 0; i < entries.length; i++) {
         const other = entries[i];
-        const boxes: Array<{ bNum: 1 | 2; url: string; fp?: ImageFingerprint }> = [
-          { bNum: 1, url: other.bukti1, fp: other.bukti1Fp },
-          { bNum: 2, url: other.bukti2, fp: other.bukti2Fp },
-        ];
-        for (const bx of boxes) {
-          if (other.id === entryId && bx.bNum === boxNum) continue;
-          if (!bx.url) continue;
-          if (
-            bx.url === compressedDataUrl ||
-            (fp && bx.fp && areFingerprintsSameImage(fp, bx.fp))
-          ) {
-            setErrorMessage(
-              `Gambar ditolak: foto ini sama dengan yang sudah dimasukkan pada Tanggal #${i + 1} (Kotak ${bx.bNum}). Gunakan gambar tangkapan layar yang berbeda.`
-            );
-            return;
-          }
+        if (other.id === entryId || !other.bukti1) continue;
+        const otherNormName = normalizeOriginalFilename(other.bukti1Name);
+
+        if (normCandidateName && otherNormName && normCandidateName === otherNormName) {
+          setErrorMessage(
+            `File ditolak: nama file screenshot "${originalFileName}" sama dengan yang sudah dimasukkan pada Tanggal #${i + 1}. Gunakan screenshot yang berbeda.`
+          );
+          return;
+        }
+        if (other.bukti1 === compressedDataUrl) {
+          setErrorMessage(
+            `Gambar ditolak: file ini sama persis dengan yang sudah dimasukkan pada Tanggal #${i + 1}. Gunakan screenshot yang berbeda.`
+          );
+          return;
         }
       }
 
-      // 2. Ensure Drive thumbnails for this teacher are hashed, then check historical reports
+      // 2. Check historical reports for the same teacher (nama file asli + ID/URL file Drive)
       if (targetTeacher) {
-        const newlyHashed = await eflyerService.ensureDriveFingerprintsForTeacher(reports, targetTeacher);
-        if (newlyHashed > 0) {
-          setFpRevision((v) => v + 1);
-        }
         const dupCheck = eflyerService.checkDuplicateImageForUser(
-          fp,
           compressedDataUrl,
           targetTeacher,
-          reports
+          reports,
+          undefined,
+          originalFileName
         );
         if (dupCheck.isDuplicate) {
           const prevDate = dupCheck.matchedReport?.tanggal_update || dupCheck.matchedReport?.timestamp || '';
-          setErrorMessage(
-            `Upload ditolak: gambar yang sama sudah pernah diunggah sebelumnya${prevDate ? ` (pada laporan tanggal ${prevDate})` : ''}. Sistem menolak gambar duplikat.`
-          );
+          if (dupCheck.matchedBy === 'filename') {
+            setErrorMessage(
+              `Upload ditolak: file screenshot "${originalFileName}" sudah pernah diunggah sebelumnya${prevDate ? ` (pada laporan tanggal ${prevDate})` : ''}. Setiap screenshot harus memiliki file berbeda.`
+            );
+          } else {
+            setErrorMessage(
+              `Upload ditolak: bukti yang sama sudah pernah diunggah sebelumnya${prevDate ? ` (pada laporan tanggal ${prevDate})` : ''}. Sistem menolak file duplikat.`
+            );
+          }
           return;
         }
       }
@@ -520,9 +510,8 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           item.id === entryId
             ? {
                 ...item,
-                ...(boxNum === 1
-                  ? { bukti1: compressedDataUrl, bukti1Fp: fp || undefined }
-                  : { bukti2: compressedDataUrl, bukti2Fp: fp || undefined }),
+                bukti1: compressedDataUrl,
+                bukti1Name: originalFileName,
               }
             : item
         )
@@ -575,7 +564,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
         return;
       }
       if (!entry.bukti1) {
-        setErrorMessage(`Bukti Screenshoot Kotak 1 pada ${labelPrefix} wajib diunggah.`);
+        setErrorMessage(`Bukti Screenshot pada ${labelPrefix} wajib diunggah.`);
         return;
       }
     }
@@ -584,47 +573,50 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     setSubmitProgress({ current: 1, total: entries.length });
 
     try {
-      // Final duplicate-image guard before saving anything
+      // Final duplicate guard before saving (nama file asli + ID/URL file Drive)
       const targetTeacher = resolveFormTargetTeacher();
-      if (targetTeacher) {
-        const newlyHashed = await eflyerService.ensureDriveFingerprintsForTeacher(reports, targetTeacher);
-        if (newlyHashed > 0) {
-          setFpRevision((v) => v + 1);
-        }
-      }
-
-      const batchProofs: Array<{ label: string; url: string; fp: ImageFingerprint | null }> = [];
+      const batchProofs: Array<{ label: string; url: string; fileName: string }> = [];
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
-        const boxes: Array<{ boxNum: 1 | 2; url: string; fp?: ImageFingerprint }> = [
-          { boxNum: 1, url: entry.bukti1, fp: entry.bukti1Fp },
-          ...(entry.bukti2 ? [{ boxNum: 2 as const, url: entry.bukti2, fp: entry.bukti2Fp }] : []),
-        ];
-        for (const bx of boxes) {
-          const fp = bx.fp || (await computeImageFingerprint(bx.url));
-          const label = `Tanggal #${i + 1} Kotak ${bx.boxNum}`;
-          for (const prev of batchProofs) {
-            if (prev.url === bx.url || (fp && prev.fp && areFingerprintsSameImage(fp, prev.fp))) {
-              setErrorMessage(`Upload ditolak: gambar pada ${label} sama dengan gambar pada ${prev.label}.`);
-              setSubmitting(false);
-              setSubmitProgress(null);
-              return;
-            }
+        const normName = normalizeOriginalFilename(entry.bukti1Name);
+        const label = `Tanggal #${i + 1}`;
+        for (const prev of batchProofs) {
+          const prevNormName = normalizeOriginalFilename(prev.fileName);
+          if (normName && prevNormName && normName === prevNormName) {
+            setErrorMessage(`Upload ditolak: nama file screenshot pada ${label} (${entry.bukti1Name}) sama dengan ${prev.label}.`);
+            setSubmitting(false);
+            setSubmitProgress(null);
+            return;
           }
-          if (targetTeacher) {
-            const dup = eflyerService.checkDuplicateImageForUser(fp, bx.url, targetTeacher, reports);
-            if (dup.isDuplicate) {
-              const prevDate = dup.matchedReport?.tanggal_update || dup.matchedReport?.timestamp || '';
-              setErrorMessage(
-                `Upload ditolak: gambar pada ${label} sudah pernah diunggah sebelumnya${prevDate ? ` (${prevDate})` : ''}.`
-              );
-              setSubmitting(false);
-              setSubmitProgress(null);
-              return;
-            }
+          if (prev.url === entry.bukti1) {
+            setErrorMessage(`Upload ditolak: file bukti pada ${label} sama persis dengan ${prev.label}.`);
+            setSubmitting(false);
+            setSubmitProgress(null);
+            return;
           }
-          batchProofs.push({ label, url: bx.url, fp });
         }
+        if (targetTeacher) {
+          const dup = eflyerService.checkDuplicateImageForUser(
+            entry.bukti1,
+            targetTeacher,
+            reports,
+            undefined,
+            entry.bukti1Name
+          );
+          if (dup.isDuplicate) {
+            const prevDate = dup.matchedReport?.tanggal_update || dup.matchedReport?.timestamp || '';
+            const detail = dup.matchedBy === 'filename'
+              ? `file screenshot "${entry.bukti1Name}"`
+              : 'bukti screenshot';
+            setErrorMessage(
+              `Upload ditolak: ${detail} pada ${label} sudah pernah diunggah sebelumnya${prevDate ? ` (${prevDate})` : ''}.`
+            );
+            setSubmitting(false);
+            setSubmitProgress(null);
+            return;
+          }
+        }
+        batchProofs.push({ label, url: entry.bukti1, fileName: entry.bukti1Name });
       }
 
       const platformStr = selectedPlatforms.includes('Lainnya') && customPlatform.trim()
@@ -639,10 +631,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       for (let i = 0; i < entries.length; i++) {
         setSubmitProgress({ current: i + 1, total: entries.length });
         const entry = entries[i];
-        const fp1 = entry.bukti1Fp || (await computeImageFingerprint(entry.bukti1));
-        const fp1Str = fp1 ? serializeFingerprint(fp1) : undefined;
-        const fp2 = entry.bukti2 ? (entry.bukti2Fp || (await computeImageFingerprint(entry.bukti2))) : null;
-        const fp2Str = fp2 ? serializeFingerprint(fp2) : undefined;
 
         const reportPayload = {
           timestamp: new Date().toLocaleString('id-ID'),
@@ -650,9 +638,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           nama: selectedTeacherName.trim(),
           platform: platformStr,
           bukti_1: entry.bukti1,
-          bukti_2: entry.bukti2 || undefined,
-          bukti1Fp: fp1Str,
-          bukti2Fp: fp2Str,
+          nama_file_asli: entry.bukti1Name || undefined,
         };
 
         // 1. Simpan ke sistem portal (aman dari kuota & seketika masuk ke rekap poin)
@@ -684,7 +670,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                         ...r,
                         syncedToSheet: true,
                         bukti_1: remoteRes.driveUrls?.bukti_1 || r.bukti_1,
-                        bukti_2: remoteRes.driveUrls?.bukti_2 || r.bukti_2,
+                        nama_file_asli: r.nama_file_asli || entry.bukti1Name || undefined,
                       }
                     : r
                 )
@@ -759,21 +745,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     return currentUser || (teachers[0] as User);
   }, [isAdmin, selectedTeacherName, currentUser, teachers]);
 
-  // Background Drive thumbnail fingerprinting for active teacher & opened proof modal teacher
-  useEffect(() => {
-    const teacherToScan = proofListModal?.teacher || targetUserForProgress;
-    if (!teacherToScan || reports.length === 0) return;
-    let cancelled = false;
-    eflyerService.ensureDriveFingerprintsForTeacher(reports, teacherToScan).then((hashed) => {
-      if (!cancelled && hashed > 0) {
-        setFpRevision((v) => v + 1);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [reports, targetUserForProgress, proofListModal?.teacher]);
-
   const teacherAnnotatedReports = useMemo(() => {
     if (!targetUserForProgress) return [];
     const annotated = eflyerService.annotateTeacherReports(reports, targetUserForProgress);
@@ -781,12 +752,12 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       const parsed = eflyerService.parseDate(r.tanggal_update || r.timestamp);
       return parsed.year === selectedYear;
     });
-  }, [reports, targetUserForProgress, selectedYear, fpRevision]);
+  }, [reports, targetUserForProgress, selectedYear]);
 
   const teacherMonthlySummary = useMemo(() => {
     if (!targetUserForProgress) return [];
     return eflyerService.calculateTeacherMonthlySummary(reports, targetUserForProgress, selectedYear);
-  }, [reports, targetUserForProgress, selectedYear, fpRevision, exemptionRevision, config.eflayer_exemptions_json]);
+  }, [reports, targetUserForProgress, selectedYear, exemptionRevision, config.eflayer_exemptions_json]);
 
   const teacherAnnualStats = useMemo(() => {
     const annual = eflyerService.calculateAnnualAverage(teacherMonthlySummary);
@@ -826,7 +797,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
         exemptMonthCount: annual.exemptMonthCount,
       };
     });
-  }, [matrixTeachers, reports, selectedYear, fpRevision, exemptionRevision, config.eflayer_exemptions_json]);
+  }, [matrixTeachers, reports, selectedYear, exemptionRevision, config.eflayer_exemptions_json]);
 
   const filteredTeachersMatrix = useMemo(() => {
     if (!searchTerm.trim()) return allTeachersMatrix;
@@ -849,7 +820,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       }
     }
     return map;
-  }, [teachers, reports, fpRevision]);
+  }, [teachers, reports]);
 
   // Log of all reports (guru yang menjadi Kepala Sekolah disembunyikan dari tampilan laporan)
   const filteredReportsLog = useMemo(() => {
@@ -891,7 +862,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       }
       return true;
     });
-  }, [proofListModal, reports, fpRevision]);
+  }, [proofListModal, reports]);
 
   const showTempActionToast = (msg: string) => {
     setActionToast(msg);
@@ -933,9 +904,8 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     setEditPlatforms(parsedPlats.length > 0 ? parsedPlats : ['Status WA']);
     setEditCustomPlatform(customVal);
     setEditBukti1(report.bukti_1 || '');
-    setEditBukti2(report.bukti_2 || '');
-    setEditBukti1Fp(undefined);
-    setEditBukti2Fp(undefined);
+    setEditBukti1Name(report.nama_file_asli || '');
+    setEditCompressing(false);
     setEditError('');
   };
 
@@ -949,60 +919,52 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
     }
   };
 
-  const handleEditFileUpload = async (file: File, boxNum: 1 | 2) => {
+  const handleEditFileUpload = async (file: File) => {
     if (!file || !editingReport) return;
     if (!file.type.startsWith('image/')) {
       setEditError('Mohon unggah berkas berupa gambar (JPG, PNG, WEBP).');
       return;
     }
+    const originalFileName = (file.name || '').trim();
+    const normCandidateName = normalizeOriginalFilename(originalFileName);
+
     setEditError('');
-    setEditCompressing(boxNum);
+    setEditCompressing(true);
     try {
       const compressed = await compressImage(file, 1200, 1200, 0.75);
-      const fp = await computeImageFingerprint(compressed);
-
-      // Check against the other box in Edit modal
-      const otherImg = boxNum === 1 ? editBukti2 : editBukti1;
-      const otherFp = boxNum === 1 ? editBukti2Fp : editBukti1Fp;
-      if (otherImg && (otherImg === compressed || (fp && otherFp && areFingerprintsSameImage(fp, otherFp)))) {
-        setEditError(`Gambar ditolak: sama dengan gambar di Kotak ${boxNum === 1 ? 2 : 1}.`);
-        return;
-      }
 
       const ownerTeacher =
         teachers.find((t) => eflyerService.isReportForUser(editingReport, t)) ||
         currentUser ||
         ({ id: editingReport.nama, nama: editingReport.nama, nip: '', role: 'Guru' } as User);
 
-      const newlyHashed = await eflyerService.ensureDriveFingerprintsForTeacher(reports, ownerTeacher);
-      if (newlyHashed > 0) setFpRevision((v) => v + 1);
-
       const dup = eflyerService.checkDuplicateImageForUser(
-        fp,
         compressed,
         ownerTeacher,
         reports,
-        editingReport.id
+        editingReport.id,
+        originalFileName
       );
       if (dup.isDuplicate) {
         const prevDate = dup.matchedReport?.tanggal_update || dup.matchedReport?.timestamp || '';
-        setEditError(
-          `Upload ditolak: gambar yang sama sudah pernah diunggah sebelumnya${prevDate ? ` (${prevDate})` : ''}.`
-        );
+        if (dup.matchedBy === 'filename') {
+          setEditError(
+            `Upload ditolak: nama file screenshot "${originalFileName}" sudah pernah diunggah sebelumnya${prevDate ? ` (${prevDate})` : ''}.`
+          );
+        } else {
+          setEditError(
+            `Upload ditolak: bukti screenshot yang sama sudah pernah diunggah sebelumnya${prevDate ? ` (${prevDate})` : ''}.`
+          );
+        }
         return;
       }
 
-      if (boxNum === 1) {
-        setEditBukti1(compressed);
-        setEditBukti1Fp(fp || undefined);
-      } else {
-        setEditBukti2(compressed);
-        setEditBukti2Fp(fp || undefined);
-      }
+      setEditBukti1(compressed);
+      setEditBukti1Name(originalFileName);
     } catch {
       setEditError('Gagal memproses gambar baru.');
     } finally {
-      setEditCompressing(null);
+      setEditCompressing(false);
     }
   };
 
@@ -1021,18 +983,20 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       return;
     }
     if (!editBukti1) {
-      setEditError('Bukti Screenshoot Kotak 1 wajib tersedia.');
+      setEditError('Bukti Screenshot wajib tersedia.');
       return;
     }
 
-    // Enforce image replacement when report date >= 2027-01-01 and image is flagged duplicate
+    const proofReplaced = editBukti1 !== (editingReport.bukti_1 || '');
+
+    // Enforce replacement when report date >= 2027-01-01 and report is flagged duplicate
     if (
       editTanggal >= DUPLICATE_REJECTION_EFFECTIVE_DATE &&
       editingReport.isDuplicateImage &&
-      !editBukti1Fp
+      !proofReplaced
     ) {
       setEditError(
-        'Laporan mulai 1 Januari 2027 dengan gambar duplikat pada akun yang sama wajib mengganti gambar bukti (Kotak 1) agar poin dapat dihitung.'
+        'Laporan mulai 1 Januari 2027 dengan file screenshot duplikat wajib mengganti file bukti agar poin dapat dihitung.'
       );
       return;
     }
@@ -1044,36 +1008,20 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
         currentUser ||
         ({ id: editingReport.nama, nama: editingReport.nama, nip: '', role: 'Guru' } as User);
 
-      // Verify duplicate image if a new image was uploaded in edit modal
-      if (editBukti1Fp) {
+      if (proofReplaced) {
         const dup1 = eflyerService.checkDuplicateImageForUser(
-          editBukti1Fp,
           editBukti1,
           ownerTeacher,
           reports,
-          editingReport.id
+          editingReport.id,
+          editBukti1Name
         );
         if (dup1.isDuplicate) {
-          setEditError('Gambar Kotak 1 sama dengan unggahan sebelumnya. Mohon pilih gambar lain.');
-          setEditSaving(false);
-          return;
-        }
-      }
-      if (editBukti2 && editBukti2Fp) {
-        if (editBukti1 === editBukti2 || (editBukti1Fp && areFingerprintsSameImage(editBukti1Fp, editBukti2Fp))) {
-          setEditError('Gambar Kotak 2 tidak boleh sama dengan Kotak 1.');
-          setEditSaving(false);
-          return;
-        }
-        const dup2 = eflyerService.checkDuplicateImageForUser(
-          editBukti2Fp,
-          editBukti2,
-          ownerTeacher,
-          reports,
-          editingReport.id
-        );
-        if (dup2.isDuplicate) {
-          setEditError('Gambar Kotak 2 sama dengan unggahan sebelumnya.');
+          setEditError(
+            dup1.matchedBy === 'filename'
+              ? `Nama file screenshot "${editBukti1Name}" sama dengan unggahan sebelumnya. Mohon pilih file screenshot lain.`
+              : 'Bukti screenshot sama dengan unggahan sebelumnya. Mohon pilih file lain.'
+          );
           setEditSaving(false);
           return;
         }
@@ -1084,13 +1032,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           ? editPlatforms.map((p) => (p === 'Lainnya' ? `Lainnya: ${editCustomPlatform.trim()}` : p)).join(', ')
           : editPlatforms.join(', ');
 
-      const fp1Str = editBukti1Fp ? serializeFingerprint(editBukti1Fp) : editingReport.bukti1Fp;
-      const fp2Str = editBukti2
-        ? editBukti2Fp
-          ? serializeFingerprint(editBukti2Fp)
-          : editingReport.bukti2Fp
-        : undefined;
-
       const targetScriptUrl = config.eflayer_apps_script_url || DEFAULT_EFLAYER_APPS_SCRIPT_URL;
       const res = await eflyerService.editReport(
         editingReport,
@@ -1098,9 +1039,8 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
           tanggal_update: editTanggal,
           platform: platformStr,
           bukti_1: editBukti1,
-          bukti_2: editBukti2 || undefined,
-          bukti1Fp: fp1Str,
-          bukti2Fp: fp2Str,
+          bukti_2: editingReport.bukti_2,
+          nama_file_asli: editBukti1Name || editingReport.nama_file_asli || undefined,
         },
         targetScriptUrl
       );
@@ -1108,7 +1048,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
       // Immediately refresh combined reports in state preserving loaded sheet items
       const existingSheetRows = reports.filter((r) => r.source !== 'local');
       setReports(eflyerService.getCombinedReports(existingSheetRows));
-      setFpRevision((v) => v + 1);
       setEditingReport(null);
       showTempActionToast(res.message);
 
@@ -1135,7 +1074,6 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
         prev.filter((r) => r.id !== target.id && eflyerService.getReportStableKey(r) !== targetKey)
       );
       setConfirmDeleteKey(null);
-      setFpRevision((v) => v + 1);
       showTempActionToast(res.message);
 
       if (res.syncedRemote) {
@@ -1619,7 +1557,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
               <span>Formulir Pelaporan Update Eflayer</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Pilih pelapor dan media publikasi, lalu isi hingga maksimal 5 tanggal update sekaligus (masing-masing 2 kotak bukti: Kotak 1 wajib, Kotak 2 pilihan).
+              Pilih pelapor dan media publikasi, lalu isi hingga maksimal 5 tanggal update sekaligus dengan 1 bukti screenshot per tanggal.
             </p>
           </div>
 
@@ -1713,7 +1651,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                     Daftar Tanggal Update &amp; Bukti Screenshoot <span className="text-rose-500">*</span>
                   </label>
                   <p className="text-[11px] text-slate-500">
-                    Maksimal {MAX_EFLYER_ENTRIES} tanggal update per kirim (batas hingga hari ini; tanggal mendatang dikunci). Setiap tanggal memiliki 2 kotak bukti (Kotak 1 wajib, Kotak 2 pilihan).
+                    Maksimal {MAX_EFLYER_ENTRIES} tanggal update per kirim (batas hingga hari ini; tanggal mendatang dikunci). Unggah 1 bukti screenshot asli per tanggal — nama file asli otomatis dicatat untuk mencegah duplikasi.
                   </p>
                 </div>
 
@@ -1735,10 +1673,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
 
               <div className="space-y-4">
                 {entries.map((entry, idx) => {
-                  const isCompressing1 =
-                    compressingTarget?.entryId === entry.id && compressingTarget?.boxNum === 1;
-                  const isCompressing2 =
-                    compressingTarget?.entryId === entry.id && compressingTarget?.boxNum === 2;
+                  const isCompressing = compressingTarget === entry.id;
 
                   return (
                     <div
@@ -1780,40 +1715,39 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                         )}
                       </div>
 
-                      {/* 2 Kotak Upload Bukti (Kotak 1 Wajib, Kotak 2 Pilihan) */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {/* KOTAK 1 (WAJIB) */}
-                        <div
-                          className={`p-3 rounded-2xl border transition-all flex flex-col justify-between ${
-                            entry.bukti1
-                              ? 'border-emerald-300 bg-emerald-50/40 shadow-2xs'
-                              : 'border-blue-300 border-dashed bg-white hover:bg-blue-50/40'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-bold text-blue-950 flex items-center gap-0.5">
-                              <span>Kotak 1</span>
-                              <span className="text-rose-500">*</span>
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                                entry.bukti1 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'
-                              }`}
-                            >
-                              {entry.bukti1 ? '✓ Ada' : 'Wajib'}
-                            </span>
-                          </div>
+                      {/* 1 Kotak Upload Bukti Screenshot (Wajib) */}
+                      <div
+                        className={`p-3.5 rounded-2xl border transition-all flex flex-col justify-between ${
+                          entry.bukti1
+                            ? 'border-emerald-300 bg-emerald-50/40 shadow-2xs'
+                            : 'border-blue-300 border-dashed bg-white hover:bg-blue-50/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs font-bold text-blue-950 flex items-center gap-0.5">
+                            <span>Bukti Screenshot</span>
+                            <span className="text-rose-500">*</span>
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                              entry.bukti1 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            {entry.bukti1 ? '✓ Siap' : 'Wajib'}
+                          </span>
+                        </div>
 
-                          {isCompressing1 ? (
-                            <div className="h-28 flex flex-col items-center justify-center text-center p-2">
-                              <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mb-1" />
-                              <span className="text-[11px] font-bold text-blue-900">Mengompres...</span>
-                            </div>
-                          ) : entry.bukti1 ? (
-                            <div className="relative group rounded-xl overflow-hidden border border-slate-200 bg-slate-100 h-28 flex items-center justify-center">
+                        {isCompressing ? (
+                          <div className="h-32 flex flex-col items-center justify-center text-center p-2">
+                            <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mb-1" />
+                            <span className="text-[11px] font-bold text-blue-900">Memproses screenshot...</span>
+                          </div>
+                        ) : entry.bukti1 ? (
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                            <div className="relative group rounded-xl overflow-hidden border border-slate-200 bg-slate-100 h-28 w-full sm:w-48 shrink-0 flex items-center justify-center">
                               <img
                                 src={entry.bukti1}
-                                alt={`Tanggal ${idx + 1} Bukti 1`}
+                                alt={`Tanggal ${idx + 1} Bukti Screenshot`}
                                 className="w-full h-full object-cover"
                               />
                               <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition flex items-center justify-center gap-2">
@@ -1827,7 +1761,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleClearEntryProof(entry.id, 1)}
+                                  onClick={() => handleClearEntryProof(entry.id)}
                                   className="p-2 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold transition cursor-pointer"
                                   title="Hapus"
                                 >
@@ -1835,105 +1769,69 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                                 </button>
                               </div>
                             </div>
-                          ) : (
-                            <label className="h-28 flex flex-col items-center justify-center cursor-pointer p-2 text-center rounded-xl hover:bg-blue-50/60 transition">
-                              <div className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center mb-1.5">
-                                <Upload className="w-4 h-4" />
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              {isAdmin ? (
+                                <>
+                                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                    Nama File Asli Tercatat
+                                  </div>
+                                  <div
+                                    className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs font-mono font-semibold text-slate-800 break-all"
+                                    title={entry.bukti1Name}
+                                  >
+                                    {entry.bukti1Name || 'Screenshot terunggah'}
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="text-xs font-bold text-emerald-800">
+                                  Bukti screenshot siap diunggah
+                                </div>
+                              )}
+                              <div className="flex items-center gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openPreview(entry.bukti1)}
+                                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Lihat</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleClearEntryProof(entry.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Ganti</span>
+                                </button>
                               </div>
-                              <span className="text-xs font-bold text-slate-800 leading-tight">
-                                Unggah Bukti 1 (Wajib)
-                              </span>
-                              <span className="text-[10px] text-slate-400 mt-0.5">JPG / PNG / WEBP</span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    handleFileUpload(file, entry.id, 1);
-                                  }
-                                  e.target.value = '';
-                                }}
-                              />
-                            </label>
-                          )}
-                        </div>
-
-                        {/* KOTAK 2 (PILIHAN) */}
-                        <div
-                          className={`p-3 rounded-2xl border transition-all flex flex-col justify-between ${
-                            entry.bukti2
-                              ? 'border-emerald-300 bg-emerald-50/40 shadow-2xs'
-                              : 'border-slate-200 border-dashed bg-white hover:bg-slate-50'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-bold text-slate-700">Kotak 2</span>
-                            <span
-                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
-                                entry.bukti2 ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
-                              }`}
-                            >
-                              {entry.bukti2 ? '✓ Ada' : 'Pilihan'}
-                            </span>
+                            </div>
                           </div>
-
-                          {isCompressing2 ? (
-                            <div className="h-28 flex flex-col items-center justify-center text-center p-2">
-                              <div className="w-5 h-5 border-2 border-slate-600 border-t-transparent rounded-full animate-spin mb-1" />
-                              <span className="text-[11px] font-bold text-slate-700">Mengompres...</span>
+                        ) : (
+                          <label className="h-32 flex flex-col items-center justify-center cursor-pointer p-3 text-center rounded-xl hover:bg-blue-50/60 transition">
+                            <div className="w-9 h-9 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center mb-1.5">
+                              <Upload className="w-4 h-4" />
                             </div>
-                          ) : entry.bukti2 ? (
-                            <div className="relative group rounded-xl overflow-hidden border border-slate-200 bg-slate-100 h-28 flex items-center justify-center">
-                              <img
-                                src={entry.bukti2}
-                                alt={`Tanggal ${idx + 1} Bukti 2`}
-                                className="w-full h-full object-cover"
-                              />
-                              <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition flex items-center justify-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => openPreview(entry.bukti2)}
-                                  className="p-2 rounded-lg bg-white/90 hover:bg-white text-slate-900 text-xs font-bold transition cursor-pointer"
-                                  title="Lihat Gambar"
-                                >
-                                  <Eye className="w-4 h-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleClearEntryProof(entry.id, 2)}
-                                  className="p-2 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold transition cursor-pointer"
-                                  title="Hapus"
-                                >
-                                  <X className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <label className="h-28 flex flex-col items-center justify-center cursor-pointer p-2 text-center rounded-xl hover:bg-slate-100/70 transition">
-                              <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center mb-1.5">
-                                <Plus className="w-4 h-4" />
-                              </div>
-                              <span className="text-xs font-semibold text-slate-700 leading-tight">
-                                Unggah Bukti 2 (Pilihan)
-                              </span>
-                              <span className="text-[10px] text-slate-400 mt-0.5">Opsional • JPG / PNG</span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    handleFileUpload(file, entry.id, 2);
-                                  }
-                                  e.target.value = '';
-                                }}
-                              />
-                            </label>
-                          )}
-                        </div>
+                            <span className="text-xs font-bold text-slate-800 leading-tight">
+                              Unggah Bukti Screenshot (Wajib)
+                            </span>
+                            <span className="text-[10px] text-slate-500 mt-0.5">
+                              JPG / PNG / WEBP • Nama file asli otomatis disimpan sebagai bukti unik
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) {
+                                  handleFileUpload(file, entry.id);
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        )}
                       </div>
                     </div>
                   );
@@ -2392,7 +2290,15 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                             <tr key={item.id || idx} className="hover:bg-slate-50/80 transition">
                               <td className="py-2.5 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
                               <td className="py-2.5 px-3 font-mono text-slate-800 whitespace-nowrap">
-                                {eflyerService.parseDate(item.tanggal_update || item.timestamp).formatted}
+                                <div>{eflyerService.parseDate(item.tanggal_update || item.timestamp).formatted}</div>
+                                {isAdmin && item.nama_file_asli && (
+                                  <div
+                                    className="text-[10px] text-slate-500 max-w-[180px] truncate"
+                                    title={`File asli: ${item.nama_file_asli}`}
+                                  >
+                                    {item.nama_file_asli}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2.5 px-3">
                                 <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 font-semibold text-[10px] border border-blue-200 whitespace-nowrap">
@@ -2761,7 +2667,15 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                       <tr key={r.id || idx} className="hover:bg-slate-50/80 transition">
                         <td className="py-2.5 px-3 text-center font-mono text-slate-400">{idx + 1}</td>
                         <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
-                          {r.tanggal_update || r.timestamp}
+                          <div>{r.tanggal_update || r.timestamp}</div>
+                          {isAdmin && r.nama_file_asli && (
+                            <div
+                              className="text-[10px] text-slate-500 max-w-[180px] truncate"
+                              title={`File asli: ${r.nama_file_asli}`}
+                            >
+                              {r.nama_file_asli}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap">{r.nama}</td>
                         <td className="py-2.5 px-3 text-slate-600">
@@ -3515,6 +3429,13 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                       )}
                     </div>
 
+                    {isAdmin && item.nama_file_asli && (
+                      <div className="text-[11px] font-mono text-slate-600 bg-white border border-slate-200 rounded-lg px-2.5 py-1 break-all">
+                        <span className="font-sans font-bold text-slate-500 mr-1">File Asli:</span>
+                        {item.nama_file_asli}
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {[item.bukti_1, item.bukti_2, item.bukti_3, item.bukti_4].filter(Boolean).map((proof, pIdx) => (
                         <div
@@ -3580,7 +3501,8 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                 <div className="p-3 bg-rose-50 border border-rose-300 text-rose-800 rounded-xl text-xs font-semibold flex items-start gap-2">
                   <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
                   <span>
-                    Laporan ini menggunakan gambar yang sama dengan unggahan lain pada akun Anda (mulai 1 Jan 2027 poin ditolak). Silakan klik <strong>Ganti Gambar</strong> pada Kotak 1 untuk memperbarui bukti agar poin dihitung.
+                    {editingReport.duplicateReason ||
+                      'Laporan ini menggunakan file screenshot duplikat pada akun Anda (mulai 1 Jan 2027 poin ditolak). Silakan klik Ganti Gambar untuk memperbarui bukti agar poin dihitung.'}
                   </span>
                 </div>
               )}
@@ -3588,7 +3510,8 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                 <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl text-xs font-semibold flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
                   <span>
-                    Info: Gambar pada laporan ini terdeteksi sama dengan unggahan lain pada akun Anda, namun karena bertanggal sebelum 1 Jan 2027 saat ini <strong>masih diterima dan dihitung poin</strong>. Mulai tanggal <strong>1 Januari 2027</strong>, gambar duplikat pada akun yang sama tidak akan dihitung poin.
+                    {editingReport.duplicateReason ||
+                      'Info: File screenshot pada laporan ini terdeteksi duplikat pada akun Anda, namun karena bertanggal sebelum 1 Jan 2027 saat ini masih dihitung poin.'}
                   </span>
                 </div>
               )}
@@ -3659,35 +3582,35 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Edit Kotak 1 (Wajib) */}
-                <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800">
-                      Bukti Kotak 1 <span className="text-rose-500">*</span>
-                    </span>
-                    <label className="text-[10px] font-bold text-blue-700 hover:underline cursor-pointer">
-                      Ganti Gambar
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) handleEditFileUpload(f, 1);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
+              {/* Edit 1 Kotak Bukti Screenshot */}
+              <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">
+                    Bukti Screenshot <span className="text-rose-500">*</span>
+                  </span>
+                  <label className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer">
+                    Ganti Gambar
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleEditFileUpload(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+                {editCompressing ? (
+                  <div className="h-32 flex items-center justify-center text-xs text-blue-700 font-bold">
+                    Memproses screenshot...
                   </div>
-                  {editCompressing === 1 ? (
-                    <div className="h-28 flex items-center justify-center text-xs text-blue-700 font-bold">
-                      Memproses gambar...
-                    </div>
-                  ) : editBukti1 ? (
+                ) : editBukti1 ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                     <div
                       onClick={() => openPreview(editBukti1)}
-                      className="h-28 rounded-xl overflow-hidden border border-slate-200 bg-slate-200 cursor-pointer"
+                      className="h-28 w-full sm:w-44 shrink-0 rounded-xl overflow-hidden border border-slate-200 bg-slate-200 cursor-pointer"
                     >
                       <img
                         src={getDriveThumbnailUrl(editBukti1, 400)}
@@ -3697,76 +3620,37 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                             (e.currentTarget as HTMLImageElement).src = direct;
                           }
                         }}
-                        alt="Edit Bukti 1"
+                        alt="Edit Bukti Screenshot"
                         className="w-full h-full object-cover"
                       />
                     </div>
-                  ) : (
-                    <div className="h-28 rounded-xl border border-dashed border-slate-300 flex items-center justify-center text-[11px] text-slate-400">
-                      Belum ada gambar
-                    </div>
-                  )}
-                </div>
-
-                {/* Edit Kotak 2 (Pilihan) */}
-                <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800">Bukti Kotak 2 (Pilihan)</span>
-                    <div className="flex items-center gap-2">
-                      <label className="text-[10px] font-bold text-blue-700 hover:underline cursor-pointer">
-                        {editBukti2 ? 'Ganti' : 'Unggah'}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) handleEditFileUpload(f, 2);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                      {editBukti2 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditBukti2('');
-                            setEditBukti2Fp(undefined);
-                          }}
-                          className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
-                        >
-                          Hapus
-                        </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      {isAdmin ? (
+                        <>
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            Nama File Asli
+                          </div>
+                          <div className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-mono text-slate-700 break-all">
+                            {editBukti1Name || 'Belum tercatat (data lama)'}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-xs font-bold text-slate-700">
+                          Bukti screenshot tersimpan
+                        </div>
+                      )}
+                      {editingReport.bukti_2 && (
+                        <p className="text-[10px] text-slate-500 pt-1">
+                          Lampiran lama kedua tetap dipertahankan pada arsip riwayat.
+                        </p>
                       )}
                     </div>
                   </div>
-                  {editCompressing === 2 ? (
-                    <div className="h-28 flex items-center justify-center text-xs text-blue-700 font-bold">
-                      Memproses gambar...
-                    </div>
-                  ) : editBukti2 ? (
-                    <div
-                      onClick={() => openPreview(editBukti2)}
-                      className="h-28 rounded-xl overflow-hidden border border-slate-200 bg-slate-200 cursor-pointer"
-                    >
-                      <img
-                        src={getDriveThumbnailUrl(editBukti2, 400)}
-                        onError={(e) => {
-                          const direct = getDriveDirectImageUrl(editBukti2);
-                          if ((e.currentTarget as HTMLImageElement).src !== direct) {
-                            (e.currentTarget as HTMLImageElement).src = direct;
-                          }
-                        }}
-                        alt="Edit Bukti 2"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  ) : (
-                    <div className="h-28 rounded-xl border border-dashed border-slate-300 flex items-center justify-center text-[11px] text-slate-400">
-                      Opsional
-                    </div>
-                  )}
-                </div>
+                ) : (
+                  <div className="h-28 rounded-xl border border-dashed border-slate-300 flex items-center justify-center text-[11px] text-slate-400">
+                    Belum ada gambar
+                  </div>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
@@ -3780,7 +3664,7 @@ export const UpdateEflyerView: React.FC<UpdateEflyerViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={editSaving || editCompressing !== null}
+                  disabled={editSaving || editCompressing}
                   className="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {editSaving ? (

@@ -28,6 +28,8 @@ import {
   BarChart3,
   CalendarDays,
   CalendarX,
+  Info,
+  X,
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -40,6 +42,7 @@ import {
   isMatchingTeacherIdentity,
 } from '../../db/penilaianService';
 import { dbService } from '../../db/storage';
+import { isBKSubjectOrTeacher } from '../../utils/roles';
 
 const cleanListItem = (raw: string): string =>
   String(raw || '')
@@ -172,13 +175,19 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
 
   const [notesMap, setNotesMap] = useState<Record<string, string>>(() => loadNotesMap());
   const [localVersion, setLocalVersion] = useState(0);
+  const [showFormulaModal, setShowFormulaModal] = useState(false);
+
+  const currentRunningTa = (config.academic_year || '').trim();
+  const isCurrentAcademicYear =
+    !currentRunningTa || String(academicYear || '').trim() === currentRunningTa;
 
   const pkgPeriodOptions = useMemo(() => {
-    const match = String(academicYear || '2026/2027').match(/(\d{4})/);
+    const match = String(academicYear || '2026/2027').match(/(\d{4})(?:\s*\/\s*(\d{4}))?/);
     const startYear = match ? Number(match[1]) : 2026;
+    const endYear = match && match[2] ? Number(match[2]) : startYear + 1;
     const calA = startYear;
     const calB = startYear + 1;
-    return [
+    const options = [
       {
         key: `cal:${calA}`,
         label: `Kalender PKG ${calA} (Jan–Des ${calA})`,
@@ -195,7 +204,24 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
         detail: `Sem 1 + Sem 2 dalam TA ${academicYear}`,
       },
     ];
-  }, [academicYear]);
+
+    if (isCurrentAcademicYear) {
+      options.push(
+        {
+          key: `sem:${academicYear}:1`,
+          label: `Semester 1 Tahun Ajaran ${academicYear}`,
+          detail: `Jul–Des ${startYear} • Semester 1 TA ${academicYear} (Tahun Ajaran Berjalan)`,
+        },
+        {
+          key: `sem:${academicYear}:2`,
+          label: `Semester 2 Tahun Ajaran ${academicYear}`,
+          detail: `Jan–Jun ${endYear} • Semester 2 TA ${academicYear} (Tahun Ajaran Berjalan)`,
+        }
+      );
+    }
+
+    return options;
+  }, [academicYear, isCurrentAcademicYear]);
 
   const [nilaiMuridPeriodKey, setNilaiMuridPeriodKey] = useState<string>(() => {
     const match = String(academicYear || '2026/2027').match(/(\d{4})/);
@@ -206,10 +232,13 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
   React.useEffect(() => {
     const match = String(academicYear || '2026/2027').match(/(\d{4})/);
     const startYear = match ? Number(match[1]) : 2026;
-    setNilaiMuridPeriodKey(
-      semester === 'Semester 2' ? `cal:${startYear + 1}` : `cal:${startYear}`
-    );
-  }, [academicYear, semester]);
+    setNilaiMuridPeriodKey((prev) => {
+      if (pkgPeriodOptions.some((o) => o.key === prev) && !prev.startsWith('cal:')) {
+        return prev;
+      }
+      return semester === 'Semester 2' ? `cal:${startYear + 1}` : `cal:${startYear}`;
+    });
+  }, [academicYear, semester, pkgPeriodOptions]);
 
   const [analyzingNip, setAnalyzingNip] = useState<string | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{
@@ -294,6 +323,12 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTeacher?.nip, activeTeacher?.nama, nilaiMuridPeriodKey, refreshTrigger, localVersion]);
 
+  const activePiket = useMemo(() => {
+    if (!activeTeacher) return null;
+    return penilaianService.getPkgPiketSummary(activeTeacher, nilaiMuridPeriodKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTeacher?.nip, activeTeacher?.nama, nilaiMuridPeriodKey, refreshTrigger, localVersion]);
+
   const activePeriodOption = useMemo(
     () => pkgPeriodOptions.find((o) => o.key === nilaiMuridPeriodKey) || pkgPeriodOptions[0],
     [pkgPeriodOptions, nilaiMuridPeriodKey]
@@ -318,13 +353,45 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
     const yayRec = penilaianService.getYayasan(t.nip, academicYear, semester);
     const peerReport = penilaianService.calculateTeacherReport(t, academicYear, semester);
     const perangkat = dbService.calculateTeacherProgress(t.nip);
-    const nilaiMuridSummary = penilaianService.getPkgNilaiMuridSummary(t.nip, nilaiMuridPeriodKey);
+    const isBk = isBKSubjectOrTeacher(t);
+    const nilaiMuridSummary = isBk
+      ? {
+          periodMode: nilaiMuridPeriodKey.startsWith('cal:')
+            ? ('calendar' as const)
+            : nilaiMuridPeriodKey.startsWith('sem:')
+            ? ('semester' as const)
+            : ('academic' as const),
+          periodLabel: nilaiMuridPeriodKey,
+          firstHalfLabel: '',
+          secondHalfLabel: '',
+          firstHalfGrades: { k7: null, k8: null, k9: null, rataRata: 0 },
+          secondHalfGrades: { k7: null, k8: null, k9: null, rataRata: 0 },
+          overallRataRata: 0,
+          filledCount: 0,
+          mapelList: [],
+          catatanList: [],
+        }
+      : penilaianService.getPkgNilaiMuridSummary(t.nip, nilaiMuridPeriodKey);
     const ketidakhadiranSummary = penilaianService.getPkgKetidakhadiranSummary(t, nilaiMuridPeriodKey);
+    const piketSummary = penilaianService.getPkgPiketSummary(t, nilaiMuridPeriodKey);
 
-    const peerNotes = [
-      ...(peerReport.peerReviews || []).map((r) => r.catatan || ''),
-      peerReport.headmasterReview?.catatan || '',
-    ].filter(Boolean);
+    const rawPeerNotes: string[] = [];
+    const seenPeerNoteKeys = new Set<string>();
+    const pushUniquePeerNote = (label: string, raw?: string) => {
+      const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
+      if (!cleaned || cleaned === '-') return;
+      const dedupeKey = `${label}::${cleaned.toLowerCase()}`;
+      if (seenPeerNoteKeys.has(dedupeKey)) return;
+      seenPeerNoteKeys.add(dedupeKey);
+      rawPeerNotes.push(`[${label}] ${cleaned}`);
+    };
+    if (peerReport.headmasterReview?.catatan) {
+      pushUniquePeerNote('Pimpinan', peerReport.headmasterReview.catatan);
+    }
+    (peerReport.peerReviews || []).forEach((r) => {
+      pushUniquePeerNote('Rekan', r.catatan);
+    });
+    const peerNotes = rawPeerNotes;
 
     const k = `${academicYear}__${semester}__${t.nip}`;
     const noteText =
@@ -371,6 +438,7 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
           : { percentage: 0, filledSlots: 0, totalSlots: 36, breakdown: {} },
         ketidakhadiranCount: ketidakhadiranSummary.totalRecords,
         ketidakhadiranSummary,
+        piketSummary,
         nilaiMurid: nilaiMuridSummary,
       },
       extraNotes: noteText,
@@ -396,7 +464,11 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success || !data.analysis) {
-        throw new Error(data.error || `Gagal menjalankan analisis (HTTP ${res.status}).`);
+        const rawErr = String(data.error || `Gagal menjalankan analisis (HTTP ${res.status}).`);
+        if (rawErr.includes('503') || rawErr.toLowerCase().includes('high demand') || rawErr.toLowerCase().includes('unavailable')) {
+          throw new Error('Server AI sedang mengalami lonjakan permintaan sementara (503). Silakan tunggu beberapa detik lalu coba analisis lagi.');
+        }
+        throw new Error(rawErr);
       }
 
       const saved = penilaianService.saveAiPkgAnalysisLocal(data.analysis);
@@ -411,9 +483,13 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
       return saved;
     } catch (err: any) {
       if (!silent) {
+        const msg = String(err?.message || `Gagal menganalisis ${t.nama}.`);
         setFeedback({
           type: 'error',
-          text: err.message || `Gagal menganalisis ${t.nama}.`,
+          text:
+            msg.includes('503') || msg.toLowerCase().includes('high demand') || msg.toLowerCase().includes('unavailable')
+              ? 'Server AI sedang mengalami lonjakan permintaan sementara (503). Silakan tunggu beberapa detik lalu coba lagi.'
+              : msg,
         });
       }
       throw err;
@@ -1035,8 +1111,18 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
             )}
           </div>
 
-          {/* Bulk Actions & GAS Sync */}
+          {/* Bulk Actions, Scoring Info & GAS Sync */}
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowFormulaModal(true)}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-purple-50 text-slate-700 hover:text-purple-800 border border-slate-200 hover:border-purple-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+              title="Lihat informasi cara perhitungan poin Penilaian 5 Persona dan kategorinya"
+            >
+              <Info className="w-3.5 h-3.5 text-purple-600" />
+              <span>Cara Hitung Poin</span>
+            </button>
+
             {canManageAll && (
               <>
                 {bulkProgress?.running ? (
@@ -1317,10 +1403,15 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-extrabold text-teal-950">
-                        Periode Acuan 1 Tahun PKG (Nilai Mapel &amp; Ketidakhadiran)
+                        {nilaiMuridPeriodKey.startsWith('sem:')
+                          ? 'Periode Acuan Semester Berjalan PKG (Nilai Mapel & Ketidakhadiran)'
+                          : 'Periode Acuan 1 Tahun PKG (Nilai Mapel & Ketidakhadiran)'}
                       </p>
                       <p className="text-[11px] text-teal-800/90 mt-0.5">
-                        {activePeriodOption.detail} • Rekap ketidakhadiran 1 tahun penuh ikut dianalisis
+                        {activePeriodOption.detail} •{' '}
+                        {nilaiMuridPeriodKey.startsWith('sem:')
+                          ? 'Rekap ketidakhadiran semester terpilih ikut dianalisis'
+                          : 'Rekap ketidakhadiran 1 tahun penuh ikut dianalisis'}
                       </p>
                     </div>
                   </div>
@@ -1362,7 +1453,8 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                       {activeRapor.absensi.rataRata || '-'}
                     </p>
                     <p className="text-[10px] text-blue-700 mt-0.5 truncate">
-                      Izin 1 Thn: {activeKetidakhadiran?.totalRecords ?? 0}x (
+                      {nilaiMuridPeriodKey.startsWith('sem:') ? 'Izin Sem:' : 'Izin 1 Thn:'}{' '}
+                      {activeKetidakhadiran?.totalRecords ?? 0}x (
                       {activeKetidakhadiran?.totalDays ?? 0} hr)
                     </p>
                   </div>
@@ -1399,15 +1491,34 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                       <BarChart3 className="w-3.5 h-3.5" />
                       <span>Nilai Mapel</span>
                     </div>
-                    <p className="text-lg font-black text-teal-950 font-mono mt-1">
-                      {activeNilaiMurid && activeNilaiMurid.filledCount > 0
-                        ? activeNilaiMurid.overallRataRata
-                        : '-'}
-                    </p>
-                    <p className="text-[10px] text-teal-700 mt-0.5 truncate">
-                      P1: {activeNilaiMurid?.firstHalfGrades.rataRata || '-'} • P2:{' '}
-                      {activeNilaiMurid?.secondHalfGrades.rataRata || '-'}
-                    </p>
+                    {isBKSubjectOrTeacher(activeTeacher) ? (
+                      <>
+                        <p className="text-sm font-black text-slate-600 mt-1.5">
+                          Ditiadakan
+                        </p>
+                        <p className="text-[10px] text-teal-700 mt-0.5 truncate">
+                          BK tidak termasuk acuan PKG
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-lg font-black text-teal-950 font-mono mt-1">
+                          {activeNilaiMurid && activeNilaiMurid.filledCount > 0
+                            ? activeNilaiMurid.overallRataRata
+                            : '-'}
+                        </p>
+                        <p className="text-[10px] text-teal-700 mt-0.5 truncate">
+                          {nilaiMuridPeriodKey.startsWith('sem:')
+                            ? (() => {
+                                const g = nilaiMuridPeriodKey.endsWith(':2')
+                                  ? activeNilaiMurid?.secondHalfGrades
+                                  : activeNilaiMurid?.firstHalfGrades;
+                                return `K7: ${g?.k7 ?? '-'} • K8: ${g?.k8 ?? '-'} • K9: ${g?.k9 ?? '-'}`;
+                              })()
+                            : `P1: ${activeNilaiMurid?.firstHalfGrades.rataRata || '-'} • P2: ${activeNilaiMurid?.secondHalfGrades.rataRata || '-'}`}
+                        </p>
+                      </>
+                    )}
                   </div>
 
                   <div className="p-3 rounded-xl bg-slate-100 border border-slate-200">
@@ -1446,6 +1557,38 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
                       <span className="px-2.5 py-1 rounded-lg bg-white text-slate-900 border border-rose-200 shadow-2xs">
                         Total: {activeKetidakhadiran.totalRecords}x (
                         {activeKetidakhadiran.totalDays} hari)
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Ringkasan Piket Penyambutan (Masuk Poin Analisis PKG) */}
+                {activePiket && (
+                  <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-sky-600 shrink-0" />
+                        <span className="text-xs font-extrabold text-sky-950 truncate">
+                          Piket Penyambutan {activePiket.periodLabel}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-sky-800/80 mt-0.5 pl-6">
+                        Tepat 05.00–06.50 • Terlambat 06.51–07.10 • Dikunci 07.11–04.59 &amp; Sab–Min • Reset Senin
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold shrink-0">
+                      <span className="px-2.5 py-1 rounded-lg bg-white text-slate-800 border border-sky-200 shadow-2xs">
+                        Tuntas: {activePiket.completedWeeks}/{activePiket.uniqueWeeks} mgg
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        Tepat: {activePiket.onTimeCount}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-200">
+                        Terlambat: {activePiket.lateCount}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-900 border border-sky-300">
+                        Poin Piket: {activePiket.totalSessions > 0 ? activePiket.piketScore : '-'}
                       </span>
                     </div>
                   </div>
@@ -1742,6 +1885,176 @@ export const AnalisisAIPkgTab: React.FC<AnalisisAIPkgTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* MODAL INFORMASI CARA PERHITUNGAN POIN 5 PERSONA + KATEGORI */}
+      {showFormulaModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm"
+          onClick={() => setShowFormulaModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-2xl bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
+                  <Scale className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900">
+                    Cara Perhitungan Poin Penilaian 5 Persona &amp; Kategori
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Transparansi bobot evaluasi PKG SMPIT Pondok Duta termasuk poin Piket Penyambutan
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFormulaModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* 1. Rumus Skor Akhir */}
+            <div className="rounded-2xl bg-purple-50/70 border border-purple-200 p-4 space-y-2">
+              <p className="text-[11px] font-black uppercase tracking-wider text-purple-800">
+                1. Rumus Skor Akhir Tertimbang (Skala 0 – 100)
+              </p>
+              <p className="text-xs sm:text-[13px] font-mono font-bold text-purple-950 bg-white border border-purple-200/80 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                Skor Akhir = (Pedagogik × 0,35) + (HRD × 0,25) + (Psikolog × 0,20) + (Karakter × 0,10) + (EdTech × 0,10)
+              </p>
+            </div>
+
+            {/* 2. Rincian 5 Persona */}
+            <div className="space-y-2.5">
+              <p className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                2. Bobot &amp; Komponen 5 Persona (Dewan 5 Pakar)
+              </p>
+              <div className="grid grid-cols-1 gap-2 text-xs">
+                <div className="p-3 rounded-xl border border-purple-200 bg-purple-50/30 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-extrabold text-purple-950">Pedagogik &amp; Desain Pembelajaran</p>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      36 slot perangkat ajar, nilai &amp; catatan Supervisi KBM/Administrasi, serta Nilai Murni Rata-rata Ujian Mapel Kelas 7–9 (untuk Guru BK ditiadakan). Untuk Tendik/Non-Guru dinilai dari Supervisi Tugas (1a–1b).
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-purple-100 text-purple-800 font-black shrink-0">35%</span>
+                </div>
+
+                <div className="p-3 rounded-xl border border-blue-200 bg-blue-50/30 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-extrabold text-blue-950">HRD Pendidikan &amp; Manajemen Kinerja</p>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      Presensi &amp; kedisiplinan (2a–2e), <strong>Poin Piket Penyambutan</strong>, komitmen Kegiatan Yayasan (3a–3c), serta Ketidakhadiran 1 Tahun (Dinas Luar tidak mengurangi poin).
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 font-black shrink-0">25%</span>
+                </div>
+
+                <div className="p-3 rounded-xl border border-rose-200 bg-rose-50/30 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-extrabold text-rose-950">Psikolog Pendidikan &amp; Perkembangan Remaja</p>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      Pengelolaan emosi, empati, keamanan psikologis siswa, serta komunikasi terhadap pimpinan, siswa, orang tua, dan rekan sejawat (skor &amp; catatan penilaian sejawat/pimpinan).
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 font-black shrink-0">20%</span>
+                </div>
+
+                <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/30 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-extrabold text-emerald-950">Karakter &amp; Nilai Islami (Tarbiyah)</p>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      Adab berpakaian islami, kepatuhan seragam, keteladanan akhlak, ketaatan amanah, dan integrasi nilai keislaman dalam keseharian sekolah.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-black shrink-0">10%</span>
+                </div>
+
+                <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/30 flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-extrabold text-indigo-950">Praktisi Inovasi &amp; Teknologi Pendidikan (EdTech)</p>
+                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                      Pemanfaatan media ajar digital, kelengkapan portal perangkat ajar, konsistensi share e-flyer sekolah, dan kreativitas pembelajaran/layanan.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-800 font-black shrink-0">10%</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Perhitungan Poin Piket Penyambutan */}
+            <div className="rounded-2xl bg-sky-50/70 border border-sky-200 p-4 space-y-2">
+              <p className="text-[11px] font-black uppercase tracking-wider text-sky-900">
+                3. Cara Hitung Poin Piket Penyambutan (Masuk Dimensi HRD 25%)
+              </p>
+              <ul className="space-y-1.5 text-[11.5px] text-slate-700 leading-relaxed list-disc pl-5">
+                <li>
+                  <strong>05.00 – 06.50 WIB (Senin–Jumat):</strong> Tepat waktu → <strong className="text-emerald-700">100 poin/minggu</strong>. Tombol Hadir otomatis dikunci hingga hari Senin depan.
+                </li>
+                <li>
+                  <strong>06.51 – 07.10 WIB (Senin–Jumat):</strong> Terlambat → <strong className="text-amber-700">70 poin/minggu</strong> jika tidak tergantikan. Tombol Hadir tetap dibuka pada hari kerja berikutnya di minggu yang sama sampai hadir tepat waktu (bila berhasil tepat waktu di minggu yang sama, poin minggu tersebut naik menjadi <strong>100</strong>).
+                </li>
+                <li>
+                  <strong>07.11 – 04.59 WIB &amp; Sabtu–Minggu:</strong> Tombol Hadir dikunci.
+                </li>
+                <li>
+                  <strong>Reset Setiap Senin:</strong> Tidak ada hari pengganti yang dibawa ke minggu berikutnya.
+                </li>
+                <li>
+                  <strong>Rumus Poin Piket:</strong>{' '}
+                  <span className="font-mono font-bold text-sky-950">Total Poin Mingguan ÷ Jumlah Minggu Tercatat</span>
+                  {' '}(diperhitungkan sekitar 15–20% di dalam dimensi HRD &amp; Kedisiplinan Kerja bila data piket tersedia).
+                </li>
+              </ul>
+            </div>
+
+            {/* 4. Kategori / Predikat PKG */}
+            <div className="space-y-2.5">
+              <p className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                4. Kategori / Predikat Skor Akhir PKG
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                <div className="p-3 rounded-xl border border-emerald-300 bg-emerald-50">
+                  <span className="text-lg font-black text-emerald-800 block">A</span>
+                  <span className="text-[11px] font-bold text-emerald-900 font-mono block">91,0 – 100</span>
+                  <span className="text-[10.5px] text-emerald-700 font-semibold">Amat Baik</span>
+                </div>
+                <div className="p-3 rounded-xl border border-blue-300 bg-blue-50">
+                  <span className="text-lg font-black text-blue-800 block">B+</span>
+                  <span className="text-[11px] font-bold text-blue-900 font-mono block">86,0 – 90,9</span>
+                  <span className="text-[10.5px] text-blue-700 font-semibold">Baik Sekali</span>
+                </div>
+                <div className="p-3 rounded-xl border border-indigo-300 bg-indigo-50">
+                  <span className="text-lg font-black text-indigo-800 block">B</span>
+                  <span className="text-[11px] font-bold text-indigo-900 font-mono block">81,0 – 85,9</span>
+                  <span className="text-[10.5px] text-indigo-700 font-semibold">Baik</span>
+                </div>
+                <div className="p-3 rounded-xl border border-amber-300 bg-amber-50">
+                  <span className="text-lg font-black text-amber-800 block">C</span>
+                  <span className="text-[11px] font-bold text-amber-900 font-mono block">&lt; 81,0</span>
+                  <span className="text-[10.5px] text-amber-700 font-semibold">Perlu Pembinaan</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowFormulaModal(false)}
+                className="px-5 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

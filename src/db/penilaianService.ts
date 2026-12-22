@@ -3,7 +3,8 @@ import { initialUsers, initialConfig } from './initialData';
 import { dbService } from './storage';
 import { eflyerService } from './eflayerService';
 import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
-import { isTendikOrOBRole } from '../utils/roles';
+import { isTendikOrOBRole, isBKSubjectOrTeacher } from '../utils/roles';
+import { classifyPiketPunctuality, getIsoWeekKey } from '../utils/piket';
 
 export type { NilaiRataMuridRecord };
 
@@ -1910,7 +1911,7 @@ export interface PkgSchoolRecommendationPlan {
 }
 
 export interface PkgNilaiMuridBridgeSummary {
-  periodMode: 'calendar' | 'academic';
+  periodMode: 'calendar' | 'academic' | 'semester';
   periodLabel: string;
   firstHalfLabel: string;
   secondHalfLabel: string;
@@ -1931,6 +1932,29 @@ export interface PkgKetidakhadiranDetailItem {
   adaSurat: string;
   invalGuru?: string;
   catatanAdmin?: string;
+}
+
+export interface PkgPiketDetailItem {
+  tanggal: string;
+  hari: string;
+  jam: string;
+  statusLabel: string;
+  isOnTime: boolean;
+}
+
+export interface PkgPiketSummary {
+  periodLabel: string;
+  totalSessions: number;
+  uniqueWeeks: number;
+  completedWeeks: number;
+  uncompletedLateWeeks: number;
+  onTimeCount: number;
+  lebihAwalCount: number;
+  tepatWaktuCount: number;
+  lateCount: number;
+  onTimeRate: number;
+  piketScore: number;
+  recentDetails: PkgPiketDetailItem[];
 }
 
 export interface PkgKetidakhadiranSummary {
@@ -3618,12 +3642,14 @@ class PenilaianService {
 
   public getNilaiMuridList(tahunAjaran?: string): NilaiRataMuridRecord[] {
     return this.nilaiMuridItems.filter(
-      (item) => !tahunAjaran || item.tahun_ajaran === tahunAjaran
+      (item) =>
+        !isBKSubjectOrTeacher(item.mapel) &&
+        (!tahunAjaran || item.tahun_ajaran === tahunAjaran)
     );
   }
 
   public getAllNilaiMurid(): NilaiRataMuridRecord[] {
-    return [...this.nilaiMuridItems];
+    return this.nilaiMuridItems.filter((item) => !isBKSubjectOrTeacher(item.mapel));
   }
 
   public async saveNilaiMurid(
@@ -3737,10 +3763,66 @@ class PenilaianService {
   ): PkgNilaiMuridBridgeSummary {
     const canonNip = this.resolveCanonicalNip(nip);
     const resolvedTeacher = this.resolveTeacherRecord(nip);
+    if (resolvedTeacher && isBKSubjectOrTeacher(resolvedTeacher)) {
+      const isCal = periodKey.startsWith('cal:');
+      const emptyGrades = { k7: null, k8: null, k9: null, rataRata: 0 };
+      if (isCal) {
+        const yearNum = Number(periodKey.replace('cal:', '').trim()) || 2027;
+        return {
+          periodMode: 'calendar',
+          periodLabel: `Tahun Kalender ${yearNum} (Jan–Des ${yearNum})`,
+          firstHalfLabel: `Jan–Jun ${yearNum} (Sem 2 TA ${yearNum - 1}/${yearNum})`,
+          secondHalfLabel: `Jul–Des ${yearNum} (Sem 1 TA ${yearNum}/${yearNum + 1})`,
+          firstHalfGrades: emptyGrades,
+          secondHalfGrades: emptyGrades,
+          overallRataRata: 0,
+          filledCount: 0,
+          mapelList: [],
+          catatanList: [],
+        };
+      }
+      if (periodKey.startsWith('sem:')) {
+        const parts = periodKey.replace('sem:', '').split(':');
+        const ta = (parts[0] || '2026/2027').trim();
+        const semNum = parts[1] === '2' ? '2' : '1';
+        const match = ta.match(/(\d{4})\s*\/\s*(\d{4})/);
+        const startYr = match ? Number(match[1]) : 2026;
+        const endYr = match ? Number(match[2]) : startYr + 1;
+        return {
+          periodMode: 'semester',
+          periodLabel:
+            semNum === '1'
+              ? `Semester 1 Tahun Ajaran ${ta} (Jul–Des ${startYr})`
+              : `Semester 2 Tahun Ajaran ${ta} (Jan–Jun ${endYr})`,
+          firstHalfLabel: semNum === '1' ? `Semester 1 (TA ${ta})` : '',
+          secondHalfLabel: semNum === '2' ? `Semester 2 (TA ${ta})` : '',
+          firstHalfGrades: emptyGrades,
+          secondHalfGrades: emptyGrades,
+          overallRataRata: 0,
+          filledCount: 0,
+          mapelList: [],
+          catatanList: [],
+        };
+      }
+      const ta = periodKey.replace('ta:', '').trim() || '2026/2027';
+      return {
+        periodMode: 'academic',
+        periodLabel: `Tahun Ajaran ${ta} (Sem 1 & Sem 2)`,
+        firstHalfLabel: `Semester 1 (TA ${ta})`,
+        secondHalfLabel: `Semester 2 (TA ${ta})`,
+        firstHalfGrades: emptyGrades,
+        secondHalfGrades: emptyGrades,
+        overallRataRata: 0,
+        filledCount: 0,
+        mapelList: [],
+        catatanList: [],
+      };
+    }
     const teacherRecords = this.nilaiMuridItems.filter(
       (r) =>
-        this.resolveCanonicalNip(r.nip) === canonNip ||
-        (resolvedTeacher && isMatchingTeacherIdentity(r.nip, resolvedTeacher))
+        !isBKSubjectOrTeacher(r.mapel) &&
+        (this.resolveCanonicalNip(r.nip) === canonNip ||
+          (resolvedTeacher && isMatchingTeacherIdentity(r.nip, resolvedTeacher)))
     );
     const mergeGradeValues = (
       records: NilaiRataMuridRecord[],
@@ -3792,6 +3874,56 @@ class PenilaianService {
         filledCount,
         mapelList,
         catatanList,
+      };
+    }
+
+    // Mode Semester Tunggal pada Tahun Ajaran Berjalan ("sem:2026/2027:1" atau "sem:2026/2027:2")
+    if (periodKey.startsWith('sem:')) {
+      const parts = periodKey.replace('sem:', '').split(':');
+      const ta = (parts[0] || '2026/2027').trim();
+      const semNum = parts[1] === '2' ? '2' : '1';
+      const match = ta.match(/(\d{4})\s*\/\s*(\d{4})/);
+      const startYr = match ? Number(match[1]) : 2026;
+      const endYr = match ? Number(match[2]) : startYr + 1;
+      const recsTa = teacherRecords.filter((r) => r.tahun_ajaran === ta);
+      const emptyGrades = { k7: null, k8: null, k9: null, rataRata: 0 };
+
+      if (semNum === '1') {
+        const k7First = mergeGradeValues(recsTa, 'k7_s1');
+        const k8First = mergeGradeValues(recsTa, 'k8_s1');
+        const k9First = mergeGradeValues(recsTa, 'k9_s1');
+        const rataFirst = this.avgNullableScores([k7First, k8First, k9First]);
+        const slots = [k7First, k8First, k9First];
+        return {
+          periodMode: 'semester',
+          periodLabel: `Semester 1 Tahun Ajaran ${ta} (Jul–Des ${startYr})`,
+          firstHalfLabel: `Semester 1 (TA ${ta})`,
+          secondHalfLabel: '',
+          firstHalfGrades: { k7: k7First, k8: k8First, k9: k9First, rataRata: rataFirst },
+          secondHalfGrades: emptyGrades,
+          overallRataRata: rataFirst,
+          filledCount: slots.filter((v) => v !== null && v > 0).length,
+          mapelList: Array.from(new Set(recsTa.map((r) => r.mapel).filter(Boolean))),
+          catatanList: Array.from(new Set(recsTa.map((r) => r.catatan || '').filter(Boolean))),
+        };
+      }
+
+      const k7Second = mergeGradeValues(recsTa, 'k7_s2');
+      const k8Second = mergeGradeValues(recsTa, 'k8_s2');
+      const k9Second = mergeGradeValues(recsTa, 'k9_s2');
+      const rataSecond = this.avgNullableScores([k7Second, k8Second, k9Second]);
+      const slots = [k7Second, k8Second, k9Second];
+      return {
+        periodMode: 'semester',
+        periodLabel: `Semester 2 Tahun Ajaran ${ta} (Jan–Jun ${endYr})`,
+        firstHalfLabel: '',
+        secondHalfLabel: `Semester 2 (TA ${ta})`,
+        firstHalfGrades: emptyGrades,
+        secondHalfGrades: { k7: k7Second, k8: k8Second, k9: k9Second, rataRata: rataSecond },
+        overallRataRata: rataSecond,
+        filledCount: slots.filter((v) => v !== null && v > 0).length,
+        mapelList: Array.from(new Set(recsTa.map((r) => r.mapel).filter(Boolean))),
+        catatanList: Array.from(new Set(recsTa.map((r) => r.catatan || '').filter(Boolean))),
       };
     }
 
@@ -3860,6 +3992,22 @@ class PenilaianService {
       startDate = new Date(yr, 0, 1);
       endDate = new Date(yr, 11, 31);
       periodLabel = `1 Tahun Kalender ${yr} (Jan–Des ${yr})`;
+    } else if (periodKey.startsWith('sem:')) {
+      const parts = periodKey.replace('sem:', '').split(':');
+      const ta = (parts[0] || '2026/2027').trim();
+      const semNum = parts[1] === '2' ? '2' : '1';
+      const m = ta.match(/(\d{4})\s*\/\s*(\d{4})/);
+      const startYr = m ? Number(m[1]) : 2026;
+      const endYr = m ? Number(m[2]) : startYr + 1;
+      if (semNum === '1') {
+        startDate = new Date(startYr, 6, 1); // 1 Juli
+        endDate = new Date(startYr, 11, 31); // 31 Desember
+        periodLabel = `Semester 1 TA ${ta} (Jul–Des ${startYr})`;
+      } else {
+        startDate = new Date(endYr, 0, 1); // 1 Januari
+        endDate = new Date(endYr, 5, 30); // 30 Juni
+        periodLabel = `Semester 2 TA ${ta} (Jan–Jun ${endYr})`;
+      }
     } else {
       const ta = periodKey.replace('ta:', '').trim() || '2026/2027';
       const m = ta.match(/(\d{4})\s*\/\s*(\d{4})/);
@@ -3991,6 +4139,153 @@ class PenilaianService {
       .map((entry) => entry.item);
 
     return summary;
+  }
+
+  /**
+   * Menghitung rekapitulasi ketepatan waktu & poin mingguan Piket Penyambutan.
+   * Aturan: Senin–Jumat tepat waktu 05.00–06.50 WIB (100 poin/minggu, tombol dikunci s.d. Senin depan).
+   * Terlambat 06.51–07.10 WIB (70 poin/minggu jika tidak tergantikan oleh hadir tepat waktu
+   * di minggu yang sama). Tombol dikunci 07.11–04.59 WIB & Sabtu–Minggu. Reset setiap Senin.
+   */
+  public getPkgPiketSummary(
+    teacher: Pick<User, 'nip' | 'nama' | 'nip_aliases'>,
+    periodKey: string
+  ): PkgPiketSummary {
+    const parseYmdDate = (raw?: string): Date | null => {
+      if (!raw) return null;
+      const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(String(raw).trim());
+      if (!m) return null;
+      return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+
+    let startDate: Date;
+    let endDate: Date;
+    let periodLabel: string;
+
+    if (periodKey.startsWith('cal:')) {
+      const yr = Number(periodKey.replace('cal:', '').trim()) || new Date().getFullYear();
+      startDate = new Date(yr, 0, 1);
+      endDate = new Date(yr, 11, 31);
+      periodLabel = `Tahun Kalender ${yr} (Jan–Des ${yr})`;
+    } else if (periodKey.startsWith('sem:')) {
+      const parts = periodKey.replace('sem:', '').split(':');
+      const ta = (parts[0] || '2026/2027').trim();
+      const semNum = parts[1] === '2' ? '2' : '1';
+      const m = ta.match(/(\d{4})\s*\/\s*(\d{4})/);
+      const startYr = m ? Number(m[1]) : 2026;
+      const endYr = m ? Number(m[2]) : startYr + 1;
+      if (semNum === '1') {
+        startDate = new Date(startYr, 6, 1);
+        endDate = new Date(startYr, 11, 31);
+        periodLabel = `Semester 1 TA ${ta} (Jul–Des ${startYr})`;
+      } else {
+        startDate = new Date(endYr, 0, 1);
+        endDate = new Date(endYr, 5, 30);
+        periodLabel = `Semester 2 TA ${ta} (Jan–Jun ${endYr})`;
+      }
+    } else {
+      const ta = periodKey.replace('ta:', '').trim() || '2026/2027';
+      const m = ta.match(/(\d{4})\s*\/\s*(\d{4})/);
+      const startYr = m ? Number(m[1]) : 2026;
+      const endYr = m ? Number(m[2]) : startYr + 1;
+      startDate = new Date(startYr, 6, 1);
+      endDate = new Date(endYr, 5, 30);
+      periodLabel = `Tahun Ajaran ${ta} (Jul ${startYr}–Jun ${endYr})`;
+    }
+
+    const normalizeNip = (v?: string) => (v || '').replace(/^T-|^USR-/i, '').trim().toLowerCase();
+    const targetNips = new Set(
+      [teacher.nip, ...(teacher.nip_aliases || [])].map(normalizeNip).filter(Boolean)
+    );
+    const targetName = (teacher.nama || '').trim().toLowerCase();
+
+    const allPiket = dbService.getPiketList();
+    const matched = allPiket.filter((p) => {
+      const d = parseYmdDate(p.tanggal);
+      if (!d || d < startDate || d > endDate) return false;
+      const pNip = normalizeNip(p.nip);
+      if (pNip && targetNips.has(pNip)) return true;
+      if (!pNip && targetName) {
+        return (p.nama || '').trim().toLowerCase() === targetName;
+      }
+      return false;
+    });
+
+    const weekStatusMap = new Map<string, { hasOnTime: boolean; hasLate: boolean }>();
+    let lebihAwalCount = 0;
+    let tepatWaktuCount = 0;
+    let lateCount = 0;
+
+    const sorted = [...matched].sort((a, b) => {
+      const cmp = String(b.tanggal || '').localeCompare(String(a.tanggal || ''));
+      if (cmp !== 0) return cmp;
+      return String(b.jam_kehadiran || '').localeCompare(String(a.jam_kehadiran || ''));
+    });
+
+    const recentDetails: PkgPiketDetailItem[] = [];
+
+    for (const item of sorted) {
+      const wk = getIsoWeekKey(item.tanggal);
+      const info = classifyPiketPunctuality(item.jam_kehadiran);
+      if (wk) {
+        const cur = weekStatusMap.get(wk) || { hasOnTime: false, hasLate: false };
+        if (info.isOnTime) cur.hasOnTime = true;
+        else if (info.status === 'terlambat') cur.hasLate = true;
+        weekStatusMap.set(wk, cur);
+      }
+
+      if (info.status === 'lebih_awal') lebihAwalCount += 1;
+      else if (info.status === 'tepat_waktu') tepatWaktuCount += 1;
+      else if (info.status === 'terlambat') lateCount += 1;
+
+      if (recentDetails.length < 15) {
+        recentDetails.push({
+          tanggal: item.tanggal,
+          hari: item.hari || '-',
+          jam: item.jam_kehadiran || '-',
+          statusLabel: info.shortLabel,
+          isOnTime: info.isOnTime,
+        });
+      }
+    }
+
+    let completedWeeks = 0;
+    let uncompletedLateWeeks = 0;
+    let totalWeeklyPoints = 0;
+    weekStatusMap.forEach((st) => {
+      if (st.hasOnTime) {
+        completedWeeks += 1;
+        totalWeeklyPoints += 100;
+      } else if (st.hasLate) {
+        uncompletedLateWeeks += 1;
+        totalWeeklyPoints += 70;
+      }
+    });
+
+    const uniqueWeeks = weekStatusMap.size;
+    const scoredWeeks = completedWeeks + uncompletedLateWeeks;
+    const piketScore =
+      scoredWeeks > 0 ? Math.round((totalWeeklyPoints / scoredWeeks) * 10) / 10 : 0;
+
+    const onTimeCount = lebihAwalCount + tepatWaktuCount;
+    const totalCounted = onTimeCount + lateCount;
+    const onTimeRate =
+      totalCounted > 0 ? Math.round((onTimeCount / totalCounted) * 1000) / 10 : 0;
+
+    return {
+      periodLabel,
+      totalSessions: matched.length,
+      uniqueWeeks,
+      completedWeeks,
+      uncompletedLateWeeks,
+      onTimeCount,
+      lebihAwalCount,
+      tepatWaktuCount,
+      lateCount,
+      onTimeRate,
+      piketScore,
+      recentDetails,
+    };
   }
 
   // Reset all records to empty array (0 items)

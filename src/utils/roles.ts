@@ -171,6 +171,22 @@ export function isTendikOrOBRole(user?: Partial<User> | null): boolean {
   );
 }
 
+export function isBKSubjectOrTeacher(subjectOrUser?: string | Partial<User> | null): boolean {
+  if (!subjectOrUser) return false;
+  const raw =
+    typeof subjectOrUser === 'string'
+      ? subjectOrUser
+      : `${subjectOrUser.mapel || ''} ${subjectOrUser.role || ''}`;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized.includes('bimbingan') ||
+    normalized.includes('konseling') ||
+    normalized.includes('konselor') ||
+    /\bbk\b/i.test(normalized)
+  );
+}
+
 export function isSafeHttpOrBlobUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();

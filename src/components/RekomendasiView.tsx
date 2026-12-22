@@ -28,7 +28,8 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { User, SchoolConfig } from '../types';
+import { User, SchoolConfig, SemesterType } from '../types';
+import { dbService } from '../db/storage';
 import {
   penilaianService,
   AiPkgAnalysisRecord,
@@ -39,7 +40,7 @@ import {
   RecommendationStatus,
   DEFAULT_PENILAIAN_APPS_SCRIPT_URL,
 } from '../db/penilaianService';
-import { isHeadmasterUser, isTendikOrOBRole, canAccessRekomendasi } from '../utils/roles';
+import { isHeadmasterUser, isTendikOrOBRole, canAccessRekomendasi, isBKSubjectOrTeacher } from '../utils/roles';
 
 interface RekomendasiViewProps {
   currentUser: User | null;
@@ -330,10 +331,10 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
       });
       return;
     }
-    if (evaluatedRecords.length === 0) {
+    if (activeEducators.length === 0 && evaluatedRecords.length === 0) {
       setFeedback({
         type: 'error',
-        text: 'Belum ada hasil Analisis PKG (5 Pakar) pada periode ini. Jalankan Analisis PKG terlebih dahulu.',
+        text: 'Belum ada data pendidik aktif maupun hasil Analisis PKG pada periode ini.',
       });
       return;
     }
@@ -342,12 +343,225 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
     setFeedback(null);
 
     try {
+      const targetSemesters: SemesterType[] =
+        selectedSemester === 'ALL' ? ['Semester 1', 'Semester 2'] : [selectedSemester];
+
+      let savedExtraNotesMap: Record<string, string> = {};
+      try {
+        const rawNotes = localStorage.getItem('portal_guru_ai_pkg_notes_v1');
+        if (rawNotes) savedExtraNotesMap = JSON.parse(rawNotes) || {};
+      } catch {
+        savedExtraNotesMap = {};
+      }
+
+      const avgPositive = (nums: number[]): number => {
+        const valid = nums.filter((n) => Number.isFinite(n) && n > 0);
+        if (valid.length === 0) return 0;
+        return Math.round((valid.reduce((a, b) => a + b, 0) / valid.length) * 10) / 10;
+      };
+
+      const mergeNotes = (entries: Array<{ tag?: string; text?: string }>): string[] => {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        for (const entry of entries) {
+          const cleaned = String(entry.text || '').replace(/\s+/g, ' ').trim();
+          if (!cleaned || cleaned === '-') continue;
+          const key = `${entry.tag || ''}::${cleaned.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(entry.tag ? `[${entry.tag}] ${cleaned}` : cleaned);
+        }
+        return out;
+      };
+
+      const liveEducators = activeEducators.map((t) => {
+        const isBk = isBKSubjectOrTeacher(t);
+        const perangkat = dbService.calculateTeacherProgress(t.nip);
+        const nilaiMurid = isBk ? null : penilaianService.getPkgNilaiMuridSummary(t.nip, `ta:${selectedTa}`);
+        const ketidakhadiran = penilaianService.getPkgKetidakhadiranSummary(t, `ta:${selectedTa}`);
+        const piketPeriodKey =
+          selectedSemester === 'ALL'
+            ? `ta:${selectedTa}`
+            : `sem:${selectedTa}:${selectedSemester === 'Semester 2' ? '2' : '1'}`;
+        const piket = penilaianService.getPkgPiketSummary(t, piketPeriodKey);
+
+        const semBundles = targetSemesters.map((sem) => ({
+          sem,
+          supRec: penilaianService.getSupervisi(t.nip, selectedTa, sem),
+          absRec: penilaianService.getAbsensi(t.nip, selectedTa, sem),
+          yayRec: penilaianService.getYayasan(t.nip, selectedTa, sem),
+          peerReport: penilaianService.calculateTeacherReport(t, selectedTa, sem),
+          rapor: penilaianService.calculateSingleRaporDiktendik(t, selectedTa, sem),
+          aiRec: penilaianService.getAiPkgAnalysis(t.nip, selectedTa, sem),
+        }));
+
+        const supervisiKbm = avgPositive(semBundles.map((b) => b.rapor.supervisi.kbm));
+        const supervisiAdm = avgPositive(semBundles.map((b) => b.rapor.supervisi.administrasi));
+        const supervisiRata = avgPositive(semBundles.map((b) => b.rapor.supervisi.rataRata));
+        const supervisiNotes = mergeNotes(
+          semBundles.map((b) => ({
+            tag: selectedSemester === 'ALL' ? b.sem : undefined,
+            text: b.supRec?.catatan,
+          }))
+        );
+
+        const absensiKehadiran = avgPositive(semBundles.map((b) => b.rapor.absensi.kehadiran));
+        const absensiTerlambat = avgPositive(semBundles.map((b) => b.rapor.absensi.keterlambatan));
+        const absensiPulang = avgPositive(semBundles.map((b) => b.rapor.absensi.kepulangan));
+        const absensiDoa = avgPositive(semBundles.map((b) => b.rapor.absensi.doa_bersama));
+        const absensiEflayer = avgPositive(semBundles.map((b) => b.rapor.absensi.share_eflayer));
+        const absensiRata = avgPositive(semBundles.map((b) => b.rapor.absensi.rataRata));
+        const absensiNotes = mergeNotes(
+          semBundles.map((b) => ({
+            tag: selectedSemester === 'ALL' ? b.sem : undefined,
+            text: b.absRec?.catatan,
+          }))
+        );
+
+        const yayasanMilad = avgPositive(semBundles.map((b) => b.rapor.yayasan.milad));
+        const yayasanTalim = avgPositive(semBundles.map((b) => b.rapor.yayasan.talim));
+        const yayasanSosial = avgPositive(semBundles.map((b) => b.rapor.yayasan.sosialisasi));
+        const yayasanRata = avgPositive(semBundles.map((b) => b.rapor.yayasan.rataRata));
+        const yayasanNotes = mergeNotes(
+          semBundles.map((b) => ({
+            tag: selectedSemester === 'ALL' ? b.sem : undefined,
+            text: b.yayRec?.catatan,
+          }))
+        );
+
+        const adabRata = avgPositive(semBundles.map((b) => b.rapor.adab.rataRata));
+        const peerReviewCount = Math.max(...semBundles.map((b) => b.rapor.peerReviewCount || 0), 0);
+        const peerNoteEntries: Array<{ tag?: string; text?: string }> = [];
+        for (const b of semBundles) {
+          const semPrefix = selectedSemester === 'ALL' ? `${b.sem} - ` : '';
+          if (b.peerReport.headmasterReview?.catatan) {
+            peerNoteEntries.push({
+              tag: `${semPrefix}Pimpinan`,
+              text: b.peerReport.headmasterReview.catatan,
+            });
+          }
+          (b.peerReport.peerReviews || []).forEach((pr) => {
+            if (pr.catatan) {
+              peerNoteEntries.push({
+                tag: `${semPrefix}Rekan`,
+                text: pr.catatan,
+              });
+            }
+          });
+        }
+        const peerNotes = mergeNotes(peerNoteEntries);
+
+        const raporRata = avgPositive(semBundles.map((b) => b.rapor.rata_rata));
+        const latestFilledRapor = [...semBundles].reverse().find((b) => b.rapor.rata_rata > 0)?.rapor || semBundles[0].rapor;
+        const raporNotes = mergeNotes(
+          semBundles.map((b) => ({
+            tag: selectedSemester === 'ALL' ? b.sem : undefined,
+            text: b.rapor.catatanYayasan,
+          }))
+        );
+
+        const extraNotes = mergeNotes([
+          ...semBundles.map((b) => ({
+            tag: selectedSemester === 'ALL' ? b.sem : undefined,
+            text: savedExtraNotesMap[`${selectedTa}__${b.sem}__${t.nip}`],
+          })),
+          ...semBundles.map((b) => ({
+            tag: selectedSemester === 'ALL' ? b.sem : undefined,
+            text: b.aiRec?.extraNotes,
+          })),
+        ]);
+
+        return {
+          nip: t.nip,
+          nama: t.nama,
+          mapel: t.mapel || 'Guru Mata Pelajaran',
+          role: t.role || 'guru',
+          isBK: isBk,
+          perangkat: {
+            percentage: perangkat?.percentage ?? 0,
+            filledSlots: perangkat?.filledSlots ?? 0,
+            totalSlots: perangkat?.totalSlots ?? 36,
+            breakdown: perangkat?.breakdown ?? {},
+          },
+          supervisi: {
+            kbm: supervisiKbm,
+            administrasi: supervisiAdm,
+            rataRata: supervisiRata,
+            catatan: supervisiNotes.join(' | '),
+          },
+          absensi: {
+            kehadiran: absensiKehadiran,
+            keterlambatan: absensiTerlambat,
+            kepulangan: absensiPulang,
+            doa_bersama: absensiDoa,
+            share_eflayer: absensiEflayer,
+            rataRata: absensiRata,
+            catatan: absensiNotes.join(' | '),
+          },
+          yayasan: {
+            milad: yayasanMilad,
+            talim: yayasanTalim,
+            sosialisasi: yayasanSosial,
+            rataRata: yayasanRata,
+            catatan: yayasanNotes.join(' | '),
+          },
+          adab: {
+            rataRata: adabRata,
+            peerReviewCount,
+            peerNotes,
+          },
+          nilaiMurid: isBk
+            ? { isBK: true, catatanList: [] as string[] }
+            : {
+                isBK: false,
+                overallRataRata: nilaiMurid?.overallRataRata ?? 0,
+                filledCount: nilaiMurid?.filledCount ?? 0,
+                firstHalfGrades: nilaiMurid?.firstHalfGrades ?? { k7: null, k8: null, k9: null, rataRata: 0 },
+                secondHalfGrades: nilaiMurid?.secondHalfGrades ?? { k7: null, k8: null, k9: null, rataRata: 0 },
+                mapelList: nilaiMurid?.mapelList ?? [],
+                catatanList: nilaiMurid?.catatanList ?? [],
+              },
+          ketidakhadiran: {
+            periodLabel: ketidakhadiran.periodLabel,
+            totalRecords: ketidakhadiran.totalRecords,
+            totalDays: ketidakhadiran.totalDays,
+            nonTugasDays: ketidakhadiran.nonTugasDays,
+            adaSuratCount: ketidakhadiran.adaSuratCount,
+            tanpaSuratCount: ketidakhadiran.tanpaSuratCount,
+            withInvalCount: ketidakhadiran.withInvalCount,
+            byJenis: ketidakhadiran.byJenis,
+            details: ketidakhadiran.details.slice(0, 20),
+          },
+          piket: {
+            periodLabel: piket.periodLabel,
+            totalSessions: piket.totalSessions,
+            uniqueWeeks: piket.uniqueWeeks,
+            completedWeeks: piket.completedWeeks,
+            uncompletedLateWeeks: piket.uncompletedLateWeeks,
+            onTimeCount: piket.onTimeCount,
+            lebihAwalCount: piket.lebihAwalCount,
+            tepatWaktuCount: piket.tepatWaktuCount,
+            lateCount: piket.lateCount,
+            onTimeRate: piket.onTimeRate,
+            piketScore: piket.piketScore,
+            recentDetails: piket.recentDetails.slice(0, 10),
+          },
+          rapor: {
+            rata_rata: raporRata,
+            kategori: raporRata > 0 ? latestFilledRapor.kategori : '-',
+            catatan: raporNotes.join(' | '),
+          },
+          extraNotes: extraNotes.join(' | '),
+        };
+      });
+
       const teacherSummaries = evaluatedRecords.map((rec) => {
         const pakarScores: Record<string, number> = {};
         (rec.pakar || []).forEach((p) => {
           pakarScores[p.id] = Number(p.skor || 0);
         });
         return {
+          nip: rec.nip,
           nama: rec.nama,
           mapel: rec.mapel || 'Guru',
           skorAkhirTertimbang: Number(rec.skorAkhirTertimbang || 0),
@@ -383,12 +597,17 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
             belowTargetTeachers: d.belowTargetTeachers,
           })),
           teacherSummaries,
+          liveEducators,
         }),
       });
 
-      const json = await response.json();
+      const json = await response.json().catch(() => ({}));
       if (!response.ok || !json.success || !json.plan) {
-        throw new Error(json.error || 'Gagal menyusun rekomendasi program dari Dewan 5 Pakar.');
+        const rawErr = String(json?.error || `Gagal menyusun rekomendasi program dari Dewan 5 Pakar (HTTP ${response.status}).`);
+        if (rawErr.includes('503') || rawErr.toLowerCase().includes('high demand') || rawErr.toLowerCase().includes('unavailable')) {
+          throw new Error('Server AI sedang mengalami lonjakan permintaan sementara (503). Silakan tunggu beberapa detik lalu klik Susun Ulang Rekomendasi.');
+        }
+        throw new Error(rawErr);
       }
 
       const cloudSave = await penilaianService.savePkgRecommendationPlanToGAS(
@@ -400,13 +619,17 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
       setFeedback({
         type: 'success',
         text: cloudSave.success
-          ? `Berhasil menyusun ${json.plan.programRekomendasi?.length || 0} program tindak lanjut dari 5 pakar dan menyimpannya ke Sheet "Rekomendasi_PKG" di Google Spreadsheet.`
+          ? `Berhasil menyusun ${json.plan.programRekomendasi?.length || 0} program tindak lanjut dari 5 pakar (mencakup ${liveEducators.length} pendidik aktif) dan menyimpannya ke Sheet "Rekomendasi_PKG" di Google Spreadsheet.`
           : `Berhasil menyusun ${json.plan.programRekomendasi?.length || 0} program tindak lanjut (tersimpan lokal; sinkronisasi sheet belum berhasil).`,
       });
     } catch (err: any) {
+      const msg = String(err?.message || 'Terjadi kesalahan saat menyusun rekomendasi 5 pakar.');
       setFeedback({
         type: 'error',
-        text: err?.message || 'Terjadi kesalahan saat menyusun rekomendasi 5 pakar.',
+        text:
+          msg.includes('503') || msg.toLowerCase().includes('high demand') || msg.toLowerCase().includes('unavailable')
+            ? 'Server AI sedang mengalami lonjakan permintaan sementara (503). Silakan tunggu beberapa detik lalu coba lagi.'
+            : msg,
       });
     } finally {
       setIsGenerating(false);
@@ -773,39 +996,35 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
       {/* Hero Header */}
       <section className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white p-5 sm:p-7 shadow-xl border border-indigo-500/20 relative overflow-hidden">
         <div className="absolute -right-12 -top-12 w-64 h-64 rounded-full bg-amber-500/10 blur-3xl pointer-events-none" />
-        <div className="relative z-10 space-y-5">
-          <div className="space-y-2 max-w-3xl">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/30 text-amber-200 text-xs font-bold">
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>Tindak Lanjut Evaluasi Dewan 5 Pakar PKG</span>
+        <div className="relative z-10 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+            <div className="space-y-2 max-w-2xl min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/30 text-amber-200 text-xs font-bold">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tindak Lanjut Evaluasi Dewan 5 Pakar PKG</span>
+                </div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-slate-200 text-[11px] font-bold">
+                  <Lock className="w-3 h-3 text-emerald-300 shrink-0" />
+                  <span>Khusus Admin / Kepsek / Wakasek</span>
+                </div>
               </div>
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-slate-200 text-[11px] font-bold">
-                <Lock className="w-3 h-3 text-emerald-300 shrink-0" />
-                <span>Khusus Admin / Kepsek / Wakasek</span>
-              </div>
+              <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white">
+                Rekomendasi
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                Agregasi menyeluruh hasil penilaian 5 pakar terhadap seluruh guru untuk merumuskan program
+                tindak lanjut konkret seperti seminar, workshop, pelatihan/IHT, dan coaching.
+              </p>
             </div>
-            <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-white">
-              Rekomendasi
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Agregasi menyeluruh hasil penilaian 5 pakar terhadap seluruh guru untuk merumuskan program
-              tindak lanjut konkret seperti seminar, workshop, pelatihan/IHT, dan coaching. Tersimpan ke sheet{' '}
-              <code className="bg-white/10 px-1.5 py-0.5 rounded font-mono text-[11px] text-amber-200">
-                Rekomendasi_PKG
-              </code>{' '}
-              pada Spreadsheet Penilaian Kinerja.
-            </p>
-          </div>
 
-          <div className="pt-4 border-t border-white/15 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             {/* Period Selectors */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0 self-start lg:pt-1">
               <select
                 value={selectedTa}
                 onChange={(e) => setSelectedTa(e.target.value)}
                 aria-label="Pilih Tahun Ajaran"
-                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer whitespace-nowrap"
               >
                 {yearOptions.map((ta) => (
                   <option key={ta} value={ta} className="text-slate-900">
@@ -818,7 +1037,7 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
                 value={selectedSemester}
                 onChange={(e) => setSelectedSemester(e.target.value as 'ALL' | 'Semester 1' | 'Semester 2')}
                 aria-label="Pilih Cakupan Semester"
-                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-xs font-bold text-white outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer whitespace-nowrap"
               >
                 <option value="ALL" className="text-slate-900">
                   Semua Semester
@@ -831,8 +1050,10 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
                 </option>
               </select>
             </div>
+          </div>
 
-            {/* Action Buttons */}
+          <div className="pt-4 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5">
+            {/* Utility Actions */}
             <div className="flex flex-wrap items-center gap-2">
               {onOpenPenilaianSettings && (
                 <button
@@ -855,14 +1076,17 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Data'}</span>
               </button>
+            </div>
 
+            {/* Primary Actions */}
+            <div className="flex flex-wrap items-center gap-2">
               {activePlan && (
                 <button
                   type="button"
                   onClick={handleManualCloudSave}
                   disabled={isSavingCloud}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-md transition disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                  title="Simpan ulang rencana rekomendasi ini ke Sheet Rekomendasi_PKG di Google Spreadsheet"
+                  title="Simpan ulang rencana rekomendasi ke database"
                 >
                   {isSavingCloud ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -959,11 +1183,10 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
             </div>
             <div className="space-y-1 max-w-lg mx-auto">
               <h3 className="text-sm font-black text-slate-900">
-                Belum Ada Data Hasil Analisis 5 Pakar pada TA {selectedTa} ({semesterKey})
+                Belum Ada Riwayat Skor 5 Pakar Tersimpan pada TA {selectedTa} ({semesterKey})
               </h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Menu Rekomendasi merangkum seluruh hasil Analisis PKG 5 Pakar guru. Silakan klik &ldquo;Sinkronkan Data&rdquo;
-                atau jalankan Analisis PKG di menu Penilaian Kinerja terlebih dahulu.
+                Anda tetap dapat langsung menyusun Rekomendasi 5 Pakar di bawah berdasarkan data portal terkini (Perangkat, Supervisi, Nilai Mapel, Absensi, Yayasan, Penilaian Rekan, &amp; Ketidakhadiran) dari {activeEducators.length} pendidik aktif, atau jalankan Analisis PKG individual terlebih dahulu.
               </p>
             </div>
             {onOpenAnalisisPkg && (
@@ -1051,7 +1274,7 @@ export const RekomendasiView: React.FC<RekomendasiViewProps> = ({
           <button
             type="button"
             onClick={handleGenerateRecommendation}
-            disabled={isGenerating || evaluatedRecords.length === 0}
+            disabled={isGenerating || (activeEducators.length === 0 && evaluatedRecords.length === 0)}
             className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white text-xs font-extrabold shadow-lg shadow-indigo-500/25 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
           >
             {isGenerating ? (

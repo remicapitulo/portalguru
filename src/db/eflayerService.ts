@@ -1,13 +1,6 @@
 import { User } from '../types';
 import { dbService } from './storage';
 import { cachedGasGet, invalidateServerGasCache } from './gasFetch';
-import {
-  ImageFingerprint,
-  serializeFingerprint,
-  deserializeFingerprint,
-  areFingerprintsSameImage,
-  computeImageFingerprint,
-} from '../utils/imageFingerprint';
 
 export interface EflyerReport {
   id: string;
@@ -23,13 +16,17 @@ export interface EflyerReport {
   createdAtMs?: number;
   syncedToSheet?: boolean;
   sheetRow?: number;
-  bukti1Fp?: string;
-  bukti2Fp?: string;
+  nama_file_asli?: string;
   overrideKey?: string;
   isFutureDate?: boolean;
   isDuplicateImage?: boolean;
   isDuplicateRejected?: boolean;
   duplicateReason?: string;
+}
+
+export function normalizeOriginalFilename(raw?: string): string {
+  if (!raw) return '';
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 export const DUPLICATE_REJECTION_EFFECTIVE_DATE = '2027-01-01';
@@ -140,7 +137,6 @@ const EFLAYER_SHEET_NAME = 'Form Responses 1';
 const LOCAL_STORAGE_KEY = 'portal_guru_eflayer_local_submissions_v1';
 const CACHE_STORAGE_KEY = 'portal_guru_eflayer_sheet_cache_v1';
 const OVERRIDES_STORAGE_KEY = 'portal_guru_eflayer_overrides_v1';
-const FP_CACHE_STORAGE_KEY = 'portal_guru_eflayer_fp_cache_v1';
 const EXEMPTIONS_STORAGE_KEY = 'portal_guru_eflayer_exemptions_v1';
 
 interface EflyerExemptionsStore {
@@ -153,8 +149,7 @@ interface EflyerOverrideEntry {
   platform: string;
   bukti_1: string;
   bukti_2?: string;
-  bukti1Fp?: string;
-  bukti2Fp?: string;
+  nama_file_asli?: string;
   updatedAt: number;
 }
 
@@ -177,7 +172,6 @@ export class EflyerService {
   } | null = null;
   private cachedLocalReports: EflyerReport[] | null = null;
   private cachedOverrides: EflyerOverridesStore | null = null;
-  private cachedFpMap: Record<string, ImageFingerprint> | null = null;
   private inFlightSheetPromise: Promise<{ success: boolean; data: EflyerReport[]; message?: string }> | null = null;
   private parsedMetaCache = new WeakMap<EflyerReport, { year: number; month: number; nameLower: string; nameTokens: string[] }>();
 
@@ -533,18 +527,6 @@ export class EflyerService {
     const list = this.getLocalReports().map((item) => {
       if (item.id !== reportId) return item;
 
-      // Map existing image fingerprints to the newly returned Google Drive file IDs
-      const fp1 = deserializeFingerprint(item.bukti1Fp);
-      const driveId1 = extractDriveFileId(driveUrls?.bukti_1);
-      if (fp1 && driveId1) {
-        this.saveCachedFingerprint(`drive:${driveId1}`, fp1);
-      }
-      const fp2 = deserializeFingerprint(item.bukti2Fp);
-      const driveId2 = extractDriveFileId(driveUrls?.bukti_2);
-      if (fp2 && driveId2) {
-        this.saveCachedFingerprint(`drive:${driveId2}`, fp2);
-      }
-
       return {
         ...item,
         syncedToSheet,
@@ -596,6 +578,8 @@ export class EflyerService {
         bukti_2: report.bukti_2 || '',
         bukti_3: report.bukti_3 || '',
         bukti_4: report.bukti_4 || '',
+        nama_file_asli: report.nama_file_asli || '',
+        original_filename: report.nama_file_asli || '',
       };
 
       const controller = new AbortController();
@@ -732,9 +716,24 @@ export class EflyerService {
 
               const platform = c[3]?.v ? String(c[3].v).trim() : 'Status WA';
               const bukti1 = c[4]?.v ? String(c[4].v).trim() : '';
-              const bukti2 = c[5]?.v ? String(c[5].v).trim() : '';
-              const bukti3 = c[6]?.v ? String(c[6].v).trim() : '';
-              const bukti4 = c[7]?.v ? String(c[7].v).trim() : '';
+              const colF = c[5]?.v ? String(c[5].v).trim() : '';
+              const colG = c[6]?.v ? String(c[6].v).trim() : '';
+              const colH = c[7]?.v ? String(c[7].v).trim() : '';
+              const colI = c[8]?.v ? String(c[8].v).trim() : '';
+
+              const isProofUrl = (v: string) => /^(https?:\/\/|data:image)/i.test(v);
+              const isSheetErr = (v: string) => /^#(REF|N\/A|VALUE|DIV\/0|NAME|ERROR|NUM)!?$/i.test(v);
+
+              // Kolom F resmi digunakan untuk Nama File Asli; jika berisi URL maka tetap dibaca sebagai bukti_2 lama
+              const bukti2 = isProofUrl(colF) ? colF : '';
+              const bukti3 = isProofUrl(colG) ? colG : '';
+              const bukti4 = isProofUrl(colH) ? colH : '';
+              const namaFileAsli =
+                colF && !isProofUrl(colF) && !isSheetErr(colF)
+                  ? colF
+                  : colI && !isProofUrl(colI) && !isSheetErr(colI)
+                  ? colI
+                  : '';
 
               parsedReports.push({
                 id: `EFL-SS-${index + 1}`,
@@ -747,6 +746,7 @@ export class EflyerService {
                 bukti_2: bukti2,
                 bukti_3: bukti3,
                 bukti_4: bukti4,
+                nama_file_asli: namaFileAsli || undefined,
                 source: 'spreadsheet'
               });
             });
@@ -976,141 +976,35 @@ export class EflyerService {
     return `id:${report.id}`;
   }
 
-  private getFpMap(): Record<string, ImageFingerprint> {
-    if (this.cachedFpMap) return this.cachedFpMap;
-    try {
-      const raw = localStorage.getItem(FP_CACHE_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          this.cachedFpMap = parsed;
-          return this.cachedFpMap!;
-        }
-      }
-    } catch {
-      // Ignore parse errors
-    }
-    this.cachedFpMap = {};
-    return this.cachedFpMap;
-  }
-
-  public getCachedFingerprint(key: string): ImageFingerprint | null {
-    if (!key) return null;
-    const map = this.getFpMap();
-    return map[key] || null;
-  }
-
-  public saveCachedFingerprint(key: string, fp: ImageFingerprint): void {
-    if (!key || !fp) return;
-    const map = this.getFpMap();
-    map[key] = fp;
-    // Cap size at 600 fingerprints to protect localStorage
-    const keys = Object.keys(map);
-    if (keys.length > 600) {
-      for (let i = 0; i < keys.length - 500; i++) {
-        delete map[keys[i]];
-      }
-    }
-    try {
-      localStorage.setItem(FP_CACHE_STORAGE_KEY, JSON.stringify(map));
-    } catch {
-      // Ignore quota errors
-    }
-  }
-
-  public getFingerprintForProof(proofUrl?: string, serializedFp?: string, fallbackKey?: string): ImageFingerprint | null {
-    const inlineFp = deserializeFingerprint(serializedFp);
-    if (inlineFp) return inlineFp;
-    const driveId = extractDriveFileId(proofUrl);
-    if (driveId) {
-      const cached = this.getCachedFingerprint(`drive:${driveId}`);
-      if (cached) return cached;
-    }
-    if (fallbackKey) {
-      const cached = this.getCachedFingerprint(fallbackKey);
-      if (cached) return cached;
-    }
-    return null;
-  }
-
-  public async ensureDriveFingerprintsForTeacher(reports: EflyerReport[], teacher: User): Promise<number> {
-    if (!teacher || !Array.isArray(reports) || reports.length === 0) return 0;
-    const teacherReports = reports.filter((r) => this.isReportForUser(r, teacher));
-    // Prioritize newest reports first so recent uploads are verified immediately
-    const sortedRecent = [...teacherReports].sort((a, b) => {
-      const tsA = this.parseTimestampMs(a.timestamp) ?? a.createdAtMs ?? this.parseTimestampMs(a.tanggal_update) ?? 0;
-      const tsB = this.parseTimestampMs(b.timestamp) ?? b.createdAtMs ?? this.parseTimestampMs(b.tanggal_update) ?? 0;
-      return tsB - tsA;
-    });
-    const missingIds: string[] = [];
-    const seen = new Set<string>();
-
-    for (const r of sortedRecent) {
-      for (const proof of [r.bukti_1, r.bukti_2]) {
-        const fileId = extractDriveFileId(proof);
-        if (fileId && !seen.has(fileId) && !this.getCachedFingerprint(`drive:${fileId}`)) {
-          seen.add(fileId);
-          missingIds.push(fileId);
-        }
-      }
-    }
-
-    if (missingIds.length === 0) return 0;
-
-    let hashedCount = 0;
-    const concurrency = 4;
-    for (let i = 0; i < missingIds.length; i += concurrency) {
-      const batch = missingIds.slice(i, i + concurrency);
-      await Promise.all(
-        batch.map(async (fileId) => {
-          try {
-            const fp = await computeImageFingerprint(`/api/drive-thumb?fileId=${encodeURIComponent(fileId)}`);
-            if (fp && fp.dhash && fp.grid) {
-              this.saveCachedFingerprint(`drive:${fileId}`, fp);
-              hashedCount++;
-            }
-          } catch {
-            // Ignore failed thumbnail fetch
-          }
-        })
-      );
-    }
-    return hashedCount;
-  }
-
   public checkDuplicateImageForUser(
-    candidateFp: ImageFingerprint | null,
     candidateRawUrl: string,
     teacher: User | null,
     reports: EflyerReport[],
-    excludeReportId?: string
-  ): { isDuplicate: boolean; matchedReport?: EflyerReport } {
+    excludeReportId?: string,
+    candidateFileName?: string
+  ): { isDuplicate: boolean; matchedReport?: EflyerReport; matchedBy?: 'filename' | 'url' | 'drive' } {
     if (!teacher) return { isDuplicate: false };
     const candidateDriveId = extractDriveFileId(candidateRawUrl);
+    const candidateNormName = normalizeOriginalFilename(candidateFileName);
 
     for (const r of reports) {
       if (excludeReportId && r.id === excludeReportId) continue;
       if (!this.isReportForUser(r, teacher)) continue;
 
-      const proofPairs: Array<{ url?: string; fpStr?: string; fbKey: string }> = [
-        { url: r.bukti_1, fpStr: r.bukti1Fp, fbKey: `report:${r.id}:1` },
-        { url: r.bukti_2, fpStr: r.bukti2Fp, fbKey: `report:${r.id}:2` },
-      ];
+      const existingNormName = normalizeOriginalFilename(r.nama_file_asli);
+      // 1. Acuan utama: kecocokan nama file asli screenshot (case-insensitive)
+      if (candidateNormName && existingNormName && candidateNormName === existingNormName) {
+        return { isDuplicate: true, matchedReport: r, matchedBy: 'filename' };
+      }
 
-      for (const p of proofPairs) {
-        if (!p.url) continue;
-        if (candidateRawUrl && p.url === candidateRawUrl) {
-          return { isDuplicate: true, matchedReport: r };
+      for (const existingUrl of [r.bukti_1, r.bukti_2]) {
+        if (!existingUrl) continue;
+        if (candidateRawUrl && existingUrl === candidateRawUrl) {
+          return { isDuplicate: true, matchedReport: r, matchedBy: 'url' };
         }
-        const existingDriveId = extractDriveFileId(p.url);
+        const existingDriveId = extractDriveFileId(existingUrl);
         if (candidateDriveId && existingDriveId && candidateDriveId === existingDriveId) {
-          return { isDuplicate: true, matchedReport: r };
-        }
-        if (candidateFp) {
-          const existingFp = this.getFingerprintForProof(p.url, p.fpStr, p.fbKey);
-          if (existingFp && areFingerprintsSameImage(candidateFp, existingFp)) {
-            return { isDuplicate: true, matchedReport: r };
-          }
+          return { isDuplicate: true, matchedReport: r, matchedBy: 'drive' };
         }
       }
     }
@@ -1136,8 +1030,7 @@ export class EflyerService {
           platform: edit.platform,
           bukti_1: edit.bukti_1,
           bukti_2: edit.bukti_2,
-          bukti1Fp: edit.bukti1Fp || item.bukti1Fp,
-          bukti2Fp: edit.bukti2Fp || item.bukti2Fp,
+          nama_file_asli: edit.nama_file_asli ?? item.nama_file_asli,
         });
       } else {
         out.push({
@@ -1157,8 +1050,7 @@ export class EflyerService {
       platform: string;
       bukti_1: string;
       bukti_2?: string;
-      bukti1Fp?: string;
-      bukti2Fp?: string;
+      nama_file_asli?: string;
     },
     scriptUrl?: string
   ): Promise<{ success: boolean; syncedRemote: boolean; message: string; driveUrls?: { bukti_1?: string; bukti_2?: string } }> {
@@ -1174,8 +1066,7 @@ export class EflyerService {
         platform: updates.platform,
         bukti_1: updates.bukti_1,
         bukti_2: updates.bukti_2,
-        bukti1Fp: updates.bukti1Fp || localList[localIdx].bukti1Fp,
-        bukti2Fp: updates.bukti2Fp ?? localList[localIdx].bukti2Fp,
+        nama_file_asli: updates.nama_file_asli ?? localList[localIdx].nama_file_asli,
       };
       this.cachedLocalReports = localList;
       this.dataVersion += 1;
@@ -1194,8 +1085,7 @@ export class EflyerService {
       platform: updates.platform,
       bukti_1: updates.bukti_1,
       bukti_2: updates.bukti_2,
-      bukti1Fp: updates.bukti1Fp || original.bukti1Fp,
-      bukti2Fp: updates.bukti2Fp,
+      nama_file_asli: updates.nama_file_asli ?? original.nama_file_asli,
       updatedAt: Date.now(),
     };
     this.saveOverrides(store);
@@ -1218,6 +1108,8 @@ export class EflyerService {
         platform: updates.platform,
         bukti_1: updates.bukti_1,
         bukti_2: updates.bukti_2 || '',
+        nama_file_asli: updates.nama_file_asli ?? original.nama_file_asli ?? '',
+        original_filename: updates.nama_file_asli ?? original.nama_file_asli ?? '',
       };
 
       const controller = new AbortController();
@@ -1242,16 +1134,6 @@ export class EflyerService {
           bukti_2: json.bukti2 || json.driveUrls?.bukti_2,
         };
         if (driveUrls.bukti_1 || driveUrls.bukti_2) {
-          if (updates.bukti1Fp && driveUrls.bukti_1) {
-            const fp = deserializeFingerprint(updates.bukti1Fp);
-            const id1 = extractDriveFileId(driveUrls.bukti_1);
-            if (fp && id1) this.saveCachedFingerprint(`drive:${id1}`, fp);
-          }
-          if (updates.bukti2Fp && driveUrls.bukti_2) {
-            const fp = deserializeFingerprint(updates.bukti2Fp);
-            const id2 = extractDriveFileId(driveUrls.bukti_2);
-            if (fp && id2) this.saveCachedFingerprint(`drive:${id2}`, fp);
-          }
           store.edits[stableKey] = {
             ...store.edits[stableKey],
             bukti_1: driveUrls.bukti_1 || store.edits[stableKey].bukti_1,
@@ -1482,7 +1364,7 @@ export class EflyerService {
 
     const seenDriveIds = new Set<string>();
     const seenUrls = new Set<string>();
-    const seenFps: ImageFingerprint[] = [];
+    const seenFileNames = new Set<string>();
 
     const annotatedMap = new Map<EflyerReport, EflyerReport>();
 
@@ -1490,41 +1372,47 @@ export class EflyerService {
       const parsed = this.parseDate(r.tanggal_update || r.timestamp);
       const isFuture = parsed.formatted > todayYMD;
       let isDuplicate = false;
+      let matchedByFilename = false;
       let duplicateReason: string | undefined;
 
       const proof1 = (r.bukti_1 || '').trim();
       const driveId1 = extractDriveFileId(proof1);
-      const fp1 = this.getFingerprintForProof(proof1, r.bukti1Fp, `report:${r.id}:1`);
+      const normFileName = normalizeOriginalFilename(r.nama_file_asli);
 
-      if (driveId1 && seenDriveIds.has(driveId1)) {
+      if (normFileName && seenFileNames.has(normFileName)) {
+        isDuplicate = true;
+        matchedByFilename = true;
+      } else if (driveId1 && seenDriveIds.has(driveId1)) {
         isDuplicate = true;
       } else if (proof1 && (proof1.startsWith('http') || proof1.startsWith('data:')) && seenUrls.has(proof1)) {
         isDuplicate = true;
-      } else if (fp1 && seenFps.some((prev) => areFingerprintsSameImage(fp1, prev))) {
-        isDuplicate = true;
       }
 
-      // Penolakan poin untuk gambar duplikat pada akun yang sama berlaku mulai 1 Januari 2027.
-      // Gambar duplikat sebelum 1 Januari 2027 tetap dihitung poin namun tetap ditandai sebagai info duplikat.
+      // Penolakan poin untuk screenshot/file duplikat pada akun yang sama berlaku mulai 1 Januari 2027.
+      // Sebelum 1 Januari 2027 tetap dihitung poin namun tetap ditandai sebagai info duplikat.
       const isDuplicateRejected = isDuplicate && parsed.formatted >= DUPLICATE_REJECTION_EFFECTIVE_DATE;
       if (isDuplicate) {
-        duplicateReason = isDuplicateRejected
-          ? 'Gambar duplikat pada akun yang sama (mulai 1 Jan 2027 poin ditolak, wajib edit gambar)'
-          : 'Gambar duplikat pada akun yang sama (sebelum 1 Jan 2027 tetap dihitung poin)';
+        if (matchedByFilename) {
+          duplicateReason = isDuplicateRejected
+            ? `Nama file screenshot sama (${r.nama_file_asli}) pada akun yang sama (mulai 1 Jan 2027 poin ditolak)`
+            : `Nama file screenshot sama (${r.nama_file_asli}) pada akun yang sama (sebelum 1 Jan 2027 tetap dihitung poin)`;
+        } else {
+          duplicateReason = isDuplicateRejected
+            ? 'Bukti screenshot duplikat pada akun yang sama (mulai 1 Jan 2027 poin ditolak, wajib ganti gambar)'
+            : 'Bukti screenshot duplikat pada akun yang sama (sebelum 1 Jan 2027 tetap dihitung poin)';
+        }
       }
 
       if (!isDuplicate) {
+        if (normFileName) seenFileNames.add(normFileName);
         if (driveId1) seenDriveIds.add(driveId1);
         if (proof1 && (proof1.startsWith('http') || proof1.startsWith('data:'))) seenUrls.add(proof1);
-        if (fp1) seenFps.push(fp1);
 
-        // Register Kotak 2 proof if present so Kotak 2 cannot be reused as Kotak 1 on the same account
+        // Register tautan bukti lama ke-2 bila ada agar file Drive/URL lama tetap terdeteksi
         const proof2 = (r.bukti_2 || '').trim();
         const driveId2 = extractDriveFileId(proof2);
-        const fp2 = this.getFingerprintForProof(proof2, r.bukti2Fp, `report:${r.id}:2`);
         if (driveId2) seenDriveIds.add(driveId2);
         if (proof2 && (proof2.startsWith('http') || proof2.startsWith('data:'))) seenUrls.add(proof2);
-        if (fp2) seenFps.push(fp2);
       }
 
       annotatedMap.set(r, {
@@ -1824,16 +1712,66 @@ export const RECOMMENDED_APPS_SCRIPT_CODE = `/**
  * Spreadsheet ID: 1MhXpEaCXJJSkwoRTtMi1yofgBRvyOgqX7nSdREJn-bU
  * Sheet: "Form Responses 1"
  * Folder Utama Drive: 1FA0fW-BwTF8EyRJ4F7FXYzjkUVLPr7Sj2kkKKTb_THRopT94npUSxtQIDpqMCjUXvl5MESYe
- * (Raport Guru > Laporan Update Sosme...)
- * 
- * Subfolder Otomatis:
+ *
+ * Struktur Header Kolom (A - F):
+ * A: Timestamp
+ * B: Tanggal Update
+ * C: Nama
+ * D: Update Iklan/Eflayer di?
+ * E: Bukti Update (Screenshoot) 1
+ * F: Nama File Asli
+ *
+ * Subfolder Bukti Utama:
  * 1. Bukti Update (Screenshoot) 1 (File responses)
- * 2. Bukti Update (Screenshoot) 2 (File responses)
- * 3. Bukti Update (Screenshoot) 3 (File responses)
- * 4. Bukti Update (Screenshoot) 4 (File responses)
  */
 
 var PARENT_FOLDER_ID = "1FA0fW-BwTF8EyRJ4F7FXYzjkUVLPr7Sj2kkKKTb_THRopT94npUSxtQIDpqMCjUXvl5MESYe";
+var BUKTI_FOLDER_ID = "1X8toPB6eS9zrWvyNGeQt-qrlc_Gm4HrsqD1i0TRn9YigjstMY7rvsdwdQo7qegfsL9-4qb1u";
+
+function ensureEflyerHeader(sheet) {
+  if (!sheet) {
+    var ssAuto = SpreadsheetApp.getActiveSpreadsheet();
+    sheet = ssAuto.getSheetByName("Form Responses 1");
+    if (!sheet) {
+      sheet = ssAuto.insertSheet("Form Responses 1");
+    }
+  }
+  var headers = [
+    "Timestamp",
+    "Tanggal Update",
+    "Nama",
+    "Update Iklan/Eflayer di?",
+    "Bukti Update (Screenshoot) 1",
+    "Nama File Asli"
+  ];
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+  } else {
+    sheet.getRange(1, 1, 1, 6).setValues([headers]);
+    // Bersihkan header lama G1/H1 (bukti 3 & 4) serta error/header #REF! di I1 tanpa menghapus isi baris data lama
+    var extraHeaders = sheet.getRange(1, 7, 1, 3).getDisplayValues()[0];
+    for (var colOffset = 0; colOffset < extraHeaders.length; colOffset++) {
+      var val = String(extraHeaders[colOffset] || "").trim();
+      if (
+        val === "Bukti Update (Screenshoot) 3" ||
+        val === "Bukti Update (Screenshoot) 4" ||
+        val === "Nama File Asli" ||
+        /^#(REF|N\\/A|VALUE|DIV\\/0|NAME|ERROR|NUM)!?$/i.test(val)
+      ) {
+        sheet.getRange(1, 7 + colOffset).clearContent();
+      }
+    }
+  }
+  Logger.log("Header Form Responses 1 (A–F) berhasil diperbarui. Kolom F = Nama File Asli.");
+}
+
+function isProofUrlValue(val) {
+  return /^(https?:\\/\\/|data:image)/i.test(String(val || "").trim());
+}
+
+function isSheetErrorValue(val) {
+  return /^#(REF|N\\/A|VALUE|DIV\\/0|NAME|ERROR|NUM)!?$/i.test(String(val || "").trim());
+}
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
@@ -1845,74 +1783,41 @@ function doPost(e) {
     if (data.action === 'addEflyer') {
       var ss = SpreadsheetApp.getActiveSpreadsheet();
       var sheet = ss.getSheetByName("Form Responses 1");
-      
       if (!sheet) {
         sheet = ss.insertSheet("Form Responses 1");
-        sheet.appendRow([
-          "Timestamp", 
-          "Tanggal Update", 
-          "Nama", 
-          "Update Iklan/Eflayer di?", 
-          "Bukti Update (Screenshoot) 1", 
-          "Bukti Update (Screenshoot) 2", 
-          "Bukti Update (Screenshoot) 3", 
-          "Bukti Update (Screenshoot) 4"
-        ]);
       }
+      ensureEflyerHeader(sheet);
 
-      // Pemetaan langsung 4 ID subfolder dari Google Drive Anda
-      var FOLDER_MAP = {
-        1: "1X8toPB6eS9zrWvyNGeQt-qrlc_Gm4HrsqD1i0TRn9YigjstMY7rvsdwdQo7qegfsL9-4qb1u",
-        2: "1zsVrS_PECmdPlqSKOq87kbiH8o8RPR8VGdmPsKomgHFlO4DD4gfqtdpruJc3iMeHfebdjri2",
-        3: "13ywN4mi08nVKkW1FUKV4uRQd7g6aYXZXQmlEy09nMeZd0zL4IZdrtsTpeEhKeTTFSOnZP5lY",
-        4: "13B_LX0hLZXlZ1a6djk7D5k_5NXWEbNk7WRCxAPAhOYGWKqoElqZtNWRhXhpSCm7AdumuiX9W"
-      };
-
-      // Ambil folder tujuan langsung berdasarkan ID subfolder yang telah ditentukan
-      function getTargetFolder(boxNumber) {
-        var folderId = FOLDER_MAP[boxNumber];
-        if (folderId) {
-          try {
-            return DriveApp.getFolderById(folderId);
-          } catch (eMap) {
-            Logger.log("Peringatan: Gagal membuka folder ID " + folderId + ": " + eMap.toString());
-          }
-        }
-
-        // Fallback jika terjadi kendala akses pada subfolder
+      function getTargetFolder() {
         try {
-          var parentFolder = DriveApp.getFolderById(PARENT_FOLDER_ID);
-          return parentFolder;
+          return DriveApp.getFolderById(BUKTI_FOLDER_ID);
+        } catch (eMap) {
+          Logger.log("Peringatan: Gagal membuka folder ID " + BUKTI_FOLDER_ID + ": " + eMap.toString());
+        }
+        try {
+          return DriveApp.getFolderById(PARENT_FOLDER_ID);
         } catch (err) {
           return DriveApp.getRootFolder();
         }
       }
 
-      // Simpan file base64 ke Google Drive dan kembalikan URL Google Drive
-      function saveFileToDrive(base64Data, fileName, boxNumber) {
+      function saveFileToDrive(base64Data, fileName) {
         if (!base64Data || !base64Data.startsWith('data:image')) {
           return base64Data || '';
         }
         try {
-          var targetFolder = getTargetFolder(boxNumber);
+          var targetFolder = getTargetFolder();
           var parts = base64Data.split(',');
           var contentType = parts[0].split(':')[1].split(';')[0];
           var decoded = Utilities.base64Decode(parts[1]);
           var blob = Utilities.newBlob(decoded, contentType, fileName);
-          
-          // 1. Buat berkas di Google Drive
           var file = targetFolder.createFile(blob);
           var fileUrl = "https://drive.google.com/open?id=" + file.getId();
-          
-          // 2. Berikan izin akses berbagi jika didukung domain akun belajar.id
-          // (Dibungkus try-catch agar pembatasan domain tidak membatalkan URL)
           try {
             file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
           } catch (eShare) {
             // Abaikan jika kebijakan admin belajar.id membatasi setSharing eksternal
           }
-          
-          // 3. Kembalikan URL Google Drive yang valid
           return fileUrl;
         } catch (err) {
           return "Upload Gagal: " + err.toString();
@@ -1924,33 +1829,26 @@ function doPost(e) {
       var tglUpdate = data.tanggal_update || Utilities.formatDate(new Date(), "Asia/Jakarta", "M/d/yyyy");
       var platform = data.platform || "Status WA";
       var safeName = namaGuru.replace(/[^a-zA-Z0-9]/g, "_");
+      var namaFileAsli = String(data.nama_file_asli || data.original_filename || "").trim();
 
-      // Simpan berkas bukti ke masing-masing subfolder di Google Drive
-      var bukti1 = saveFileToDrive(data.bukti_1, "Bukti_1_" + safeName + "_" + Date.now() + ".png", 1);
-      var bukti2 = saveFileToDrive(data.bukti_2, "Bukti_2_" + safeName + "_" + Date.now() + ".png", 2);
-      var bukti3 = saveFileToDrive(data.bukti_3, "Bukti_3_" + safeName + "_" + Date.now() + ".png", 3);
-      var bukti4 = saveFileToDrive(data.bukti_4, "Bukti_4_" + safeName + "_" + Date.now() + ".png", 4);
+      var bukti1 = saveFileToDrive(data.bukti_1, "Bukti_1_" + safeName + "_" + Date.now() + ".png");
 
-      // Sisipkan baris baru di sheet Form Responses 1
+      // Simpan 6 kolom resmi (A - F); kolom F menyimpan Nama File Asli screenshot
       sheet.appendRow([
         timestamp,
         tglUpdate,
         namaGuru,
         platform,
         bukti1,
-        bukti2,
-        bukti3,
-        bukti4
+        namaFileAsli
       ]);
 
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
-        message: "Data laporan Eflayer dan berkas screenshoot berhasil disimpan ke Google Drive & Spreadsheet!",
+        message: "Data laporan Eflayer dan nama file asli berhasil disimpan ke Google Drive & Spreadsheet!",
         rowAdded: sheet.getLastRow(),
         bukti1: bukti1,
-        bukti2: bukti2,
-        bukti3: bukti3,
-        bukti4: bukti4
+        nama_file_asli: namaFileAsli
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1998,15 +1896,10 @@ function doPost(e) {
           .setMimeType(ContentService.MimeType.JSON);
       }
 
-      // updateEflyer
-      var FOLDER_MAP_EDIT = {
-        1: "1X8toPB6eS9zrWvyNGeQt-qrlc_Gm4HrsqD1i0TRn9YigjstMY7rvsdwdQo7qegfsL9-4qb1u",
-        2: "1zsVrS_PECmdPlqSKOq87kbiH8o8RPR8VGdmPsKomgHFlO4DD4gfqtdpruJc3iMeHfebdjri2"
-      };
-      function saveUpdatedFile(base64Data, fileName, boxNum) {
+      function saveUpdatedFile(base64Data, fileName) {
         if (!base64Data || !base64Data.startsWith('data:image')) return base64Data || '';
         try {
-          var fldr = DriveApp.getFolderById(FOLDER_MAP_EDIT[boxNum] || PARENT_FOLDER_ID);
+          var fldr = DriveApp.getFolderById(BUKTI_FOLDER_ID || PARENT_FOLDER_ID);
           var parts = base64Data.split(',');
           var ct = parts[0].split(':')[1].split(';')[0];
           var decoded = Utilities.base64Decode(parts[1]);
@@ -2019,20 +1912,23 @@ function doPost(e) {
         }
       }
 
+      ensureEflyerHeader(sheetEdit);
       var safeEditName = String(data.nama || "Guru").replace(/[^a-zA-Z0-9]/g, "_");
-      var newBukti1 = saveUpdatedFile(data.bukti_1, "Bukti_1_" + safeEditName + "_" + Date.now() + ".png", 1);
-      var newBukti2 = saveUpdatedFile(data.bukti_2, "Bukti_2_" + safeEditName + "_" + Date.now() + ".png", 2);
+      var newBukti1 = saveUpdatedFile(data.bukti_1, "Bukti_1_" + safeEditName + "_" + Date.now() + ".png");
+      var updatedFileName = String(data.nama_file_asli || data.original_filename || "").trim();
 
       sheetEdit.getRange(targetRowNum, 2).setValue(data.tanggal_update || "");
       sheetEdit.getRange(targetRowNum, 4).setValue(data.platform || "Status WA");
       sheetEdit.getRange(targetRowNum, 5).setValue(newBukti1);
-      sheetEdit.getRange(targetRowNum, 6).setValue(newBukti2);
+      if (updatedFileName) {
+        sheetEdit.getRange(targetRowNum, 6).setValue(updatedFileName);
+      }
 
       return ContentService.createTextOutput(JSON.stringify({
         success: true,
         message: "Laporan berhasil diperbarui di Spreadsheet.",
         bukti1: newBukti1,
-        bukti2: newBukti2
+        nama_file_asli: updatedFileName
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -2088,6 +1984,18 @@ function doGet(e) {
           tsStr = String(rawTs || '');
         }
 
+        var colF = String(row[5] || '').trim();
+        var colG = String(row[6] || '').trim();
+        var colH = String(row[7] || '').trim();
+        var colI = String(row[8] || '').trim();
+
+        var legacyBukti2 = isProofUrlValue(colF) ? colF : '';
+        var legacyBukti3 = isProofUrlValue(colG) ? colG : '';
+        var legacyBukti4 = isProofUrlValue(colH) ? colH : '';
+        var namaFileAsli = (colF && !isProofUrlValue(colF) && !isSheetErrorValue(colF))
+          ? colF
+          : ((colI && !isProofUrlValue(colI) && !isSheetErrorValue(colI)) ? colI : '');
+
         reports.push({
           id: 'EFL-GAS-' + i,
           sheetRow: i + 1,
@@ -2096,9 +2004,10 @@ function doGet(e) {
           nama: nama,
           platform: String(row[3] || 'Status WA'),
           bukti_1: String(row[4] || ''),
-          bukti_2: String(row[5] || ''),
-          bukti_3: String(row[6] || ''),
-          bukti_4: String(row[7] || ''),
+          bukti_2: legacyBukti2,
+          bukti_3: legacyBukti3,
+          bukti_4: legacyBukti4,
+          nama_file_asli: namaFileAsli || undefined,
           source: 'spreadsheet'
         });
       }

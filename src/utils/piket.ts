@@ -133,6 +133,131 @@ export function formatTanggalIndo(dateYmd?: string): string {
   return `${Number(d)} ${INDONESIAN_MONTHS[monthIdx] || m} ${y}`;
 }
 
+export const PIKET_START_LABEL = '05.00';
+export const PIKET_ONTIME_END_LABEL = '06.50';
+export const PIKET_LATE_START_LABEL = '06.51';
+export const PIKET_END_LABEL = '07.10';
+export const PIKET_LOCK_START_LABEL = '07.11';
+export const PIKET_LOCK_END_LABEL = '04.59';
+
+export const PIKET_START_MINUTES = 5 * 60; // 05:00 WIB
+export const PIKET_ONTIME_END_MINUTES = 6 * 60 + 50; // 06:50 WIB
+export const PIKET_END_MINUTES = 7 * 60 + 10; // 07:10 WIB
+
+export const PIKET_ONTIME_WEEKLY_POINTS = 100;
+export const PIKET_LATE_WEEKLY_POINTS = 70;
+export const PIKET_MIN_PER_WEEK = 1;
+export const PIKET_MAX_PER_WEEK = 5;
+
+export type PiketPunctualityStatus = 'lebih_awal' | 'tepat_waktu' | 'terlambat' | 'unknown';
+
+export interface PiketPunctualityInfo {
+  status: PiketPunctualityStatus;
+  label: string;
+  shortLabel: string;
+  isOnTime: boolean;
+  points: number;
+}
+
+export function parseTimeToMinutes(timeStr?: string): number | null {
+  if (!timeStr) return null;
+  const m = /(\d{1,2})[:.](\d{2})/.exec(String(timeStr).trim());
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return null;
+  }
+  return hh * 60 + mm;
+}
+
+/**
+ * Returns true when dateYmd falls on Monday–Friday (weekdays).
+ * Returns false for Saturday and Sunday.
+ */
+export function isPiketWeekday(dateYmd?: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateYmd || '').trim());
+  if (!m) return false;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const day = dt.getUTCDay(); // 0 = Sun, 6 = Sat
+  return day >= 1 && day <= 5;
+}
+
+/**
+ * Returns true when timeStr (WIB) is inside the open check-in window: 05:00–07:10.
+ * Returns false for 07:11–04:59 (button locked).
+ */
+export function isPiketTimeWindowOpen(timeStr?: string): boolean {
+  const mins = parseTimeToMinutes(timeStr);
+  if (mins === null) return false;
+  return mins >= PIKET_START_MINUTES && mins <= PIKET_END_MINUTES;
+}
+
+export function classifyPiketPunctuality(timeStr?: string): PiketPunctualityInfo {
+  const mins = parseTimeToMinutes(timeStr);
+  if (mins === null) {
+    return {
+      status: 'unknown',
+      label: 'Waktu Tidak Tercatat',
+      shortLabel: '-',
+      isOnTime: false,
+      points: 0,
+    };
+  }
+  if (mins < PIKET_START_MINUTES) {
+    return {
+      status: 'lebih_awal',
+      label: 'Lebih Awal (< 05.00 WIB)',
+      shortLabel: 'Tepat Waktu',
+      isOnTime: true,
+      points: PIKET_ONTIME_WEEKLY_POINTS,
+    };
+  }
+  if (mins <= PIKET_ONTIME_END_MINUTES) {
+    return {
+      status: 'tepat_waktu',
+      label: 'Tepat Waktu (05.00–06.50 WIB)',
+      shortLabel: 'Tepat Waktu',
+      isOnTime: true,
+      points: PIKET_ONTIME_WEEKLY_POINTS,
+    };
+  }
+  if (mins <= PIKET_END_MINUTES) {
+    return {
+      status: 'terlambat',
+      label: 'Terlambat (06.51–07.10 WIB)',
+      shortLabel: 'Terlambat',
+      isOnTime: false,
+      points: PIKET_LATE_WEEKLY_POINTS,
+    };
+  }
+  return {
+    status: 'terlambat',
+    label: 'Di Luar Jam (> 07.10 WIB)',
+    shortLabel: 'Terlambat',
+    isOnTime: false,
+    points: PIKET_LATE_WEEKLY_POINTS,
+  };
+}
+
+/**
+ * Returns a stable Monday-based week key (e.g. "2026-W52") for a YYYY-MM-DD date string.
+ * Uses UTC arithmetic to avoid local timezone boundary shifts.
+ */
+export function getIsoWeekKey(dateYmd?: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateYmd || '').trim());
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo, d));
+  const dayNum = dt.getUTCDay() || 7; // Monday = 1 .. Sunday = 7
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
 /**
  * Normalizes a latitude or longitude value coming from user input or Google Sheets.
  * Handles:

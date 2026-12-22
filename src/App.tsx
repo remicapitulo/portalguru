@@ -27,6 +27,7 @@ import {
   isAdminOrKepsek,
   isWakasekRole,
   isTendikOrOBRole,
+  isBKSubjectOrTeacher,
   canAccessDataGuru,
   canAccessRekomendasi,
 } from './utils/roles';
@@ -224,6 +225,7 @@ export default function App() {
   const hasDataGuruAccess = canAccessDataGuru(currentUser, db.config);
   const hasRekomendasiAccess = canAccessRekomendasi(currentUser, db.config);
   const isTendikOrOB = isTendikOrOBRole(currentUser);
+  const isBKTeacher = !isAdmin && !isWakasek && isBKSubjectOrTeacher(currentUser);
 
   // Persist active tab to localStorage and URL hash so page refresh keeps the active menu
   useEffect(() => {
@@ -278,13 +280,18 @@ export default function App() {
       setCurrentTab('beranda');
       return;
     }
-  }, [isAdmin, hasDataGuruAccess, hasRekomendasiAccess, isTendikOrOB, currentTab]);
+    if (isBKTeacher && currentTab === 'nilai-murid') {
+      setCurrentTab('beranda');
+      return;
+    }
+  }, [isAdmin, hasDataGuruAccess, hasRekomendasiAccess, isTendikOrOB, isBKTeacher, currentTab]);
 
   const effectiveTab: NavItem | 'report-print' =
     (!hasDataGuruAccess && (currentTab === 'data-guru' || currentTab === 'report-print')) ||
     (!hasRekomendasiAccess && currentTab === 'rekomendasi') ||
     (!isAdmin && currentTab === 'db-manager') ||
-    (isTendikOrOB && (currentTab === 'perangkat' || currentTab === 'nilai-murid'))
+    (isTendikOrOB && (currentTab === 'perangkat' || currentTab === 'nilai-murid')) ||
+    (isBKTeacher && currentTab === 'nilai-murid')
       ? 'beranda'
       : currentTab;
 
@@ -321,6 +328,8 @@ export default function App() {
             setCurrentTab('beranda');
           } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'nilai-murid')) {
             setCurrentTab('beranda');
+          } else if (isBKTeacher && tab === 'nilai-murid') {
+            setCurrentTab('beranda');
           } else {
             setCurrentTab(tab);
           }
@@ -330,6 +339,8 @@ export default function App() {
         isCollapsed={isDesktopCollapsed}
         onToggleCollapse={() => setIsDesktopCollapsed(!isDesktopCollapsed)}
         role={isAdmin ? 'Administrator' : (currentUser?.role || 'Guru')}
+        mapel={currentUser?.mapel || ''}
+        isWakasek={isWakasek}
         canAccessDataGuru={hasDataGuruAccess}
         canAccessRekomendasi={hasRekomendasiAccess}
         onLogout={handleLogout}
@@ -385,6 +396,8 @@ export default function App() {
                 } else if (!isAdmin && tab === 'db-manager') {
                   setCurrentTab('beranda');
                 } else if (isTendikOrOB && (tab === 'perangkat' || tab === 'nilai-murid')) {
+                  setCurrentTab('beranda');
+                } else if (isBKTeacher && tab === 'nilai-murid') {
                   setCurrentTab('beranda');
                 } else {
                   setCurrentTab(tab);

@@ -419,8 +419,8 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
         <div className="absolute -right-16 -top-16 w-80 h-80 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute right-1/3 -bottom-16 w-72 h-72 bg-violet-500/10 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5">
+        <div className="relative z-10 space-y-4">
+          <div className="space-y-1.5 max-w-3xl">
             <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
               <Users className="w-4 h-4 shrink-0" />
               <span>Portal Data Pendidik &amp; Tenaga Kependidikan</span>
@@ -428,43 +428,47 @@ export const DataGuruView: React.FC<DataGuruViewProps> = ({
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
               Data Guru &amp; Rekapitulasi Administrasi
             </h1>
-            <p className="text-xs sm:text-sm text-indigo-100/85 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm text-indigo-100/85 leading-relaxed">
               Sistem pengelompokan resmi terbagi menjadi <strong className="text-white">Kelompok Guru</strong> (Pendidik non-Kepala Sekolah) dan <strong className="text-white">Kelompok Tendik</strong> (Kepala Sekolah, Tendik &amp; OB).
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {isAdmin && (
-              <button
-                onClick={handleRestoreInitial}
-                className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-slate-100 border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
-                title="Pulihkan data nama guru sesuai database sheet"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-                <span className="hidden sm:inline">Pulihkan Data Sheet</span>
-                <span className="sm:hidden">Reset</span>
-              </button>
-            )}
+          <div className="pt-4 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {isAdmin && (
+                <button
+                  onClick={handleRestoreInitial}
+                  className="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-slate-100 border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+                  title="Pulihkan data nama guru sesuai database sheet"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                  <span className="hidden sm:inline">Pulihkan Data Sheet</span>
+                  <span className="sm:hidden">Reset</span>
+                </button>
+              )}
+            </div>
 
-            {onOpenReportPrint && (
-              <button
-                onClick={onOpenReportPrint}
-                className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-indigo-300 shrink-0" />
-                <span>Unduh Laporan PDF</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenReportPrint && (
+                <button
+                  onClick={onOpenReportPrint}
+                  className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-indigo-300 shrink-0" />
+                  <span>Unduh Laporan PDF</span>
+                </button>
+              )}
 
-            {isAdmin && (
-              <button
-                onClick={handleOpenAdd}
-                className="px-4 py-2.5 rounded-xl bg-white hover:bg-indigo-50 text-indigo-950 font-bold text-xs flex items-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition cursor-pointer"
-              >
-                <Plus className="w-4 h-4 text-indigo-700 shrink-0" />
-                <span>Tambah {activeGroupTab === 'tendik' ? 'Tendik/OB' : 'Guru'}</span>
-              </button>
-            )}
+              {isAdmin && (
+                <button
+                  onClick={handleOpenAdd}
+                  className="px-4 py-2 rounded-xl bg-white hover:bg-indigo-50 text-indigo-950 font-bold text-xs flex items-center gap-2 shadow-sm whitespace-nowrap shrink-0 transition cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-indigo-700 shrink-0" />
+                  <span>Tambah {activeGroupTab === 'tendik' ? 'Tendik/OB' : 'Guru'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </section>

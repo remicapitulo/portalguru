@@ -79,7 +79,26 @@ interface ExpertMetricPayload {
         catatanAdmin?: string;
       }>;
     };
-    jurnalCount?: number;
+    piketSummary?: {
+      periodLabel?: string;
+      totalSessions?: number;
+      uniqueWeeks?: number;
+      completedWeeks?: number;
+      uncompletedLateWeeks?: number;
+      onTimeCount?: number;
+      lebihAwalCount?: number;
+      tepatWaktuCount?: number;
+      lateCount?: number;
+      onTimeRate?: number;
+      piketScore?: number;
+      recentDetails?: Array<{
+        tanggal: string;
+        hari: string;
+        jam: string;
+        statusLabel: string;
+        isOnTime: boolean;
+      }>;
+    };
     nilaiMurid?: {
       periodMode?: string;
       periodLabel?: string;
@@ -124,20 +143,94 @@ const determinePredikat = (score: number): { predikat: 'A' | 'B+' | 'B' | 'C'; p
   return { predikat: 'C', predikatLabel: 'Cukup / Perlu Pembinaan (C)' };
 };
 
-async function runWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+const PKG_MODEL_CANDIDATES = [
+  'gemini-4-hydrogen',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
+] as const;
+
+const isTransientAiError = (err: any): boolean => {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || err?.error?.code || 0);
+  return (
+    status === 429 ||
+    status === 503 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504 ||
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('502') ||
+    msg.includes('504') ||
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit') ||
+    msg.includes('etimedout') ||
+    msg.includes('econnreset') ||
+    msg.includes('fetch failed')
+  );
+};
+
+const formatGeminiError = (err: any, fallbackMessage: string): { status: number; message: string } => {
+  const rawMsg = String(err?.message || err || fallbackMessage);
+  const lower = rawMsg.toLowerCase();
+  const numericStatus = Number(err?.status || err?.code || err?.error?.code || 0);
+
+  if (lower.includes('permission_denied') || lower.includes('api_key_invalid') || numericStatus === 403) {
+    return {
+      status: 403,
+      message: 'Kunci API Gemini tidak valid atau belum memiliki izin. Periksa Settings > Secrets.',
+    };
+  }
+  if (numericStatus === 429 || lower.includes('resource_exhausted') || lower.includes('429')) {
+    return {
+      status: 429,
+      message: 'Batas kuota permintaan AI sedang penuh. Silakan tunggu beberapa saat lalu coba kembali.',
+    };
+  }
+  if (
+    numericStatus === 503 ||
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded')
+  ) {
+    return {
+      status: 503,
+      message: 'Layanan AI sedang mengalami lonjakan permintaan sementara (503). Sistem telah mencoba model cadangan, silakan klik ulang beberapa detik lagi.',
+    };
+  }
+  return { status: 500, message: rawMsg || fallbackMessage };
+};
+
+async function runWithModelFallback<T>(
+  fn: (model: string) => Promise<T>,
+  models: readonly string[] = PKG_MODEL_CANDIDATES
+): Promise<T> {
   let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (err: any) {
-      lastError = err;
-      const msg = String(err?.message || err || '');
-      const status = err?.status || err?.code;
-      const isTransient = status === 429 || status === 503 || msg.includes('429') || msg.includes('503') || msg.includes('RESOURCE_EXHAUSTED');
-      if (!isTransient || attempt === maxRetries) {
-        throw err;
+  for (let mIdx = 0; mIdx < models.length; mIdx++) {
+    const model = models[mIdx];
+    const maxAttempts = 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await fn(model);
+      } catch (err: any) {
+        lastError = err;
+        if (!isTransientAiError(err)) {
+          throw err;
+        }
+        const isLastForModel = attempt === maxAttempts - 1;
+        const waitMs = isLastForModel
+          ? 300
+          : 750 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+        console.warn(
+          `[Gemini Fallback] ${model} attempt ${attempt + 1}/${maxAttempts} failed:`,
+          String(err?.message || err).slice(0, 180)
+        );
+        await new Promise((r) => setTimeout(r, waitMs));
       }
-      await new Promise((r) => setTimeout(r, 900 * Math.pow(2, attempt)));
     }
   }
   throw lastError;
@@ -507,62 +600,105 @@ async function startServer() {
       const bd = m.perangkat?.breakdown || {};
       const perangkatDetail = `MODUL/RPP: ${bd.MODUL ?? 0}/6, CP: ${bd.CP ?? 0}/6, ATP: ${bd.ATP ?? 0}/6, KKTP: ${bd.KKTP ?? 0}/6, PROTA: ${bd.PROTA ?? 0}/6, PROSEM: ${bd.PROSEM ?? 0}/6`;
 
+      const isBKTeacher =
+        mapelLower.includes('bimbingan') ||
+        mapelLower.includes('konseling') ||
+        mapelLower.includes('konselor') ||
+        /\bbk\b/i.test(mapelLower) ||
+        roleLower.includes('bimbingan') ||
+        roleLower.includes('konseling') ||
+        /\bbk\b/i.test(roleLower);
+
       const nm = m.nilaiMurid;
       const formatGrade = (v: number | null | undefined) =>
         v !== null && v !== undefined && Number.isFinite(v) && v > 0 ? String(v) : '-';
-      const nilaiMuridText =
-        nm && (nm.filledCount ?? 0) > 0
+      const isSingleSemesterMode = nm?.periodMode === 'semester';
+      const nilaiMuridText = isBKTeacher
+        ? '   - Nilai Murni Mata Pelajaran (BK / Bimbingan Konseling): Ditiadakan / Tidak termasuk acuan penilaian PKG (Guru BK tidak menggunakan nilai rata-rata mapel siswa).'
+        : nm && (nm.filledCount ?? 0) > 0
           ? [
-              `   - Periode Acuan Nilai Murid: ${nm.periodLabel || 'Periode Aktif'}`,
+              `   - Periode Acuan Nilai Murni Ujian Mapel: ${nm.periodLabel || 'Periode Aktif'}`,
               `   - Mata Pelajaran yang Diampu/Dinilai: ${(nm.mapelList || []).join(', ') || teacherMapel}`,
-              `   - Rata-rata Gabungan Nilai Murid (${nm.filledCount} slot terisi): ${nm.overallRataRata ?? 0}`,
-              `   - ${nm.firstHalfLabel || 'Paruh 1'}: K7=${formatGrade(nm.firstHalfGrades?.k7)}, K8=${formatGrade(nm.firstHalfGrades?.k8)}, K9=${formatGrade(nm.firstHalfGrades?.k9)} (Rata-rata: ${nm.firstHalfGrades?.rataRata || '-'})`,
-              `   - ${nm.secondHalfLabel || 'Paruh 2'}: K7=${formatGrade(nm.secondHalfGrades?.k7)}, K8=${formatGrade(nm.secondHalfGrades?.k8)}, K9=${formatGrade(nm.secondHalfGrades?.k9)} (Rata-rata: ${nm.secondHalfGrades?.rataRata || '-'})`,
+              `   - Rata-rata Gabungan Nilai Murni Ujian Mapel (${nm.filledCount} slot terisi): ${nm.overallRataRata ?? 0}`,
+              ...(isSingleSemesterMode
+                ? nm.firstHalfLabel
+                  ? [
+                      `   - ${nm.firstHalfLabel}: K7=${formatGrade(nm.firstHalfGrades?.k7)}, K8=${formatGrade(nm.firstHalfGrades?.k8)}, K9=${formatGrade(nm.firstHalfGrades?.k9)} (Rata-rata: ${nm.firstHalfGrades?.rataRata || '-'})`,
+                    ]
+                  : [
+                      `   - ${nm.secondHalfLabel || 'Semester 2'}: K7=${formatGrade(nm.secondHalfGrades?.k7)}, K8=${formatGrade(nm.secondHalfGrades?.k8)}, K9=${formatGrade(nm.secondHalfGrades?.k9)} (Rata-rata: ${nm.secondHalfGrades?.rataRata || '-'})`,
+                    ]
+                : [
+                    `   - ${nm.firstHalfLabel || 'Semester 1'}: K7=${formatGrade(nm.firstHalfGrades?.k7)}, K8=${formatGrade(nm.firstHalfGrades?.k8)}, K9=${formatGrade(nm.firstHalfGrades?.k9)} (Rata-rata: ${nm.firstHalfGrades?.rataRata || '-'})`,
+                    `   - ${nm.secondHalfLabel || 'Semester 2'}: K7=${formatGrade(nm.secondHalfGrades?.k7)}, K8=${formatGrade(nm.secondHalfGrades?.k8)}, K9=${formatGrade(nm.secondHalfGrades?.k9)} (Rata-rata: ${nm.secondHalfGrades?.rataRata || '-'})`,
+                  ]),
               ...(nm.catatanList && nm.catatanList.length > 0
-                ? [`   - Catatan Capaian Nilai Murid: ${nm.catatanList.join(' | ')}`]
+                ? [`   - Catatan Nilai Mapel: ${nm.catatanList.join(' | ')}`]
                 : []),
             ].join('\n')
-          : '   - Data Nilai Rata-rata Murid (Kelas 7-9): Belum diinput (Data terbatas)';
+          : `   - Data Nilai Murni Rata-rata Ujian Mapel (${nm?.periodLabel || 'Kelas 7-9 Semester 1 & 2'}): Belum diinput (Data terbatas)`;
 
       const ks = m.ketidakhadiranSummary;
+      const ksPeriodTag = ks?.periodLabel || '1 Tahun Aktif';
       const ketidakhadiranText = ks
         ? [
-            `   - Periode Rekap Ketidakhadiran 1 Tahun: ${ks.periodLabel || '1 Tahun Aktif'}`,
-            `   - Total Ketidakhadiran 1 Tahun: ${ks.totalRecords ?? 0} kali (${ks.totalDays ?? 0} hari kerja; ${ks.nonTugasDays ?? 0} hari non-Dinas Luar)`,
+            `   - Periode Rekap Ketidakhadiran: ${ksPeriodTag}`,
+            `   - Total Ketidakhadiran (${ksPeriodTag}): ${ks.totalRecords ?? 0} kali (${ks.totalDays ?? 0} hari kerja; ${ks.nonTugasDays ?? 0} hari non-Dinas Luar)`,
             `   - Rincian Per Jenis: Sakit=${ks.byJenis?.sakit?.count ?? 0}x (${ks.byJenis?.sakit?.days ?? 0} hr), Izin=${ks.byJenis?.izin?.count ?? 0}x (${ks.byJenis?.izin?.days ?? 0} hr), Cuti=${ks.byJenis?.cuti?.count ?? 0}x (${ks.byJenis?.cuti?.days ?? 0} hr), Dinas Luar=${ks.byJenis?.dinasLuar?.count ?? 0}x (${ks.byJenis?.dinasLuar?.days ?? 0} hr), Lainnya=${ks.byJenis?.lainnya?.count ?? 0}x (${ks.byJenis?.lainnya?.days ?? 0} hr)`,
             `   - Kelengkapan Bukti & Pengganti: Ada Surat=${ks.adaSuratCount ?? 0}, Tanpa Surat=${ks.tanpaSuratCount ?? 0}, Menyiapkan Guru Pengganti (Inval)=${ks.withInvalCount ?? 0}`,
             ...(ks.details && ks.details.length > 0
               ? [
                   `   - Daftar Rincian Keterangan & Alasan Tidak Hadir:`,
-                  ...ks.details.slice(0, 20).map(
+                  ...ks.details.slice(0, 30).map(
                     (d) =>
                       `     * ${d.tanggal} (${d.hari} hr) [${d.jenis}] Alasan: "${d.keterangan}" | Bukti: ${d.adaSurat}${d.invalGuru ? ` | Inval: ${d.invalGuru}` : ''} | Status: ${d.status}${d.catatanAdmin ? ` | Catatan Pimpinan: ${d.catatanAdmin}` : ''}`
                   ),
                 ]
-              : [`   - Daftar Keterangan Tidak Hadir: Nihil ketidakhadiran tercatat pada periode 1 tahun ini.`]),
+              : [`   - Daftar Keterangan Tidak Hadir: Nihil ketidakhadiran tercatat pada periode ${ksPeriodTag}.`]),
           ].join('\n')
         : `   - Catatan Ketidakhadiran Tercatat: ${m.ketidakhadiranCount ?? 0} kali`;
+
+      const pk = m.piketSummary;
+      const piketText =
+        pk && (pk.totalSessions ?? 0) > 0
+          ? [
+              `   - Rekap & Poin Piket Penyambutan (${pk.periodLabel || 'Periode Aktif'}):`,
+              `     * Poin Kepatuhan Mingguan Piket (Masuk Hitungan Dimensi HRD 25%): ${pk.piketScore ?? 0}/100 (Minggu Tuntas/Tepat Waktu=${pk.completedWeeks ?? 0} [100 poin/mgg] | Minggu Terlambat Belum Terganti=${pk.uncompletedLateWeeks ?? 0} [70 poin/mgg] | Total Minggu Tercatat=${pk.uniqueWeeks ?? 0})`,
+              `     * Rincian Kehadiran (Senin–Jumat; Tepat Waktu 05.00–06.50 WIB, Terlambat 06.51–07.10 WIB, Dikunci 07.11–04.59 & Sabtu–Minggu): Total=${pk.totalSessions ?? 0}× | Tepat Waktu=${pk.onTimeCount ?? 0} (05.00–06.50: ${pk.tepatWaktuCount ?? 0}, Lebih Awal <05.00: ${pk.lebihAwalCount ?? 0}) | Terlambat=${pk.lateCount ?? 0} | Rasio Tepat Waktu=${pk.onTimeRate ?? 0}%`,
+              `     * Catatan Aturan: Sudah hadir tepat waktu 1×/minggu = tuntas & tombol dikunci hingga Senin depan. Jika terlambat, tombol tetap dibuka Senin–Jumat minggu yang sama sampai terganti tepat waktu. Reset setiap Senin (tidak ada utang lintas minggu).`,
+              ...(pk.recentDetails && pk.recentDetails.length > 0
+                ? [
+                    `     * Sampel Kehadiran Piket Terbaru: ${pk.recentDetails
+                      .slice(0, 10)
+                      .map((d) => `${d.tanggal} (${d.hari} ${d.jam} WIB — ${d.statusLabel})`)
+                      .join('; ')}`,
+                  ]
+                : []),
+            ].join('\n')
+          : `   - Rekap & Poin Piket Penyambutan (${pk?.periodLabel || 'Periode Aktif'}): Belum ada catatan kehadiran piket penyambutan pada periode ini (Data piket terbatas).`;
 
       const systemInstruction = isNonTeacher
         ? `Anda adalah mesin evaluasi kinerja pegawai non-guru / Tenaga Kependidikan (Tendik, Tata Usaha, Bendahara, OB/Kebersihan) untuk SMPIT Pondok Duta. Tugas Anda adalah menganalisis data kinerja satu orang staf/pegawai non-guru secara objektif, konstruktif, dan berbasis bukti menggunakan panel 5 pakar dengan bobot tetap berikut (tanpa menuntut perangkat pembelajaran guru ataupun mengajar di kelas):
 
 1. PAKAR OPERASIONAL & PELAKSANAAN TUGAS (Bobot 35% - Slot Pakar Pedagogik & Desain Tugas):
-   - Nilai kualitas aspek Supervisi Non-Guru yaitu "Melaksanakan Tugas dengan Baik" (1a) dan "Menyelesaikan Tugas Sesuai Target" (1b) sesuai tupoksi jabatan (${teacherMapel}). Jangan menghukum tidak adanya perangkat ajar atau nilai siswa karena staf non-guru tidak mengajar di kelas.
+   - Nilai kualitas aspek Supervisi Non-Guru yaitu "Melaksanakan Tugas dengan Baik" (1a) dan "Menyelesaikan Tugas Sesuai Target" (1b) sesuai tupoksi jabatan (${teacherMapel}) serta Catatan Supervisi. Jangan menghukum tidak adanya perangkat ajar atau nilai siswa karena staf non-guru tidak mengajar di kelas.
 2. HRD PENDIDIKAN & MANAJEMEN KINERJA (Bobot 25%):
-   - Nilai kedisiplinan/presensi, ketepatan waktu, penyelesaian target administrasi/operasional, kolaborasi tim, keterbukaan terhadap umpan balik, komitmen terhadap kegiatan yayasan, SERTA rekap **Jumlah Ketidakhadiran 1 Tahun beserta keterangan dan alasan tidak hadir**.
+   - Nilai kedisiplinan/presensi, ketepatan waktu, penyelesaian target administrasi/operasional, kolaborasi tim, keterbukaan terhadap umpan balik, komitmen terhadap kegiatan yayasan, Catatan Absensi & Yayasan, **Poin Piket Penyambutan** (bila tersedia), SERTA rekap **Jumlah Ketidakhadiran 1 Tahun beserta keterangan dan alasan tidak hadir**.
    - Dalam menimbang ketidakhadiran 1 tahun, bedakan secara adil berdasarkan keterangan/alasannya:
      * **Dinas Luar** (penugasan/pelatihan resmi sekolah) TIDAK dinilai sebagai ketidakhadiran negatif.
      * **Sakit dengan surat keterangan resmi** atau keadaan darurat yang jelas dinilai proporsional dan empatik.
      * **Izin berulang untuk keperluan pribadi/lupa presensi** atau ketidakhadiran **tanpa surat bukti** memengaruhi skor kedisiplinan dan perlu diberi rekomendasi pembinaan yang konstruktif.
+   - Aturan & Poin **Piket Penyambutan** (bila ada data): Senin–Jumat tepat waktu **05.00–06.50 WIB** (100 poin/minggu, tombol dikunci hingga Senin depan), terlambat **06.51–07.10 WIB** (70 poin/minggu bila tidak terganti hadir tepat waktu di minggu yang sama), tombol dikunci pukul **07.11–04.59 WIB** & Sabtu–Minggu. Reset setiap Senin tanpa utang lintas minggu. Bila data tersedia, masukkan **Poin Piket (` + '`piketScore`' + `)** sebagai sekitar 15–20% komponen skor dimensi HRD.
 3. PSIKOLOG ORGANISASI & RELASI KERJA (Bobot 20%):
-   - Nilai pengelolaan emosi, sikap pelayanan kepada siswa/orang tua/rekan kerja, empati, serta pola komunikasi berdasarkan observasi dan penilaian sejawat.
+   - Nilai pengelolaan emosi, sikap pelayanan kepada siswa/orang tua/rekan kerja, empati, serta pola komunikasi berdasarkan observasi dan seluruh catatan penilaian sejawat & pimpinan.
 4. PAKAR KARAKTER & NILAI ISLAMI / TARBIYAH (Bobot 10%):
    - Nilai penanaman adab dan akhlak islami dalam keseharian kerja, keteladanan sikap, amanah, serta integrasi nilai keislaman di lingkungan sekolah.
 5. PRAKTISI EFISIENSI & LITERASI DIGITAL KERJA (Bobot 10%):
    - Nilai pemanfaatan portal/sistem digital sekolah (termasuk konsistensi share e-flyer sekolah bila relevan), kerapian pencatatan kerja, dan inisiatif perbaikan layanan operasional.
 
 Aturan Penilaian & Anti-Halusinasi:
-- Gunakan HANYA fakta yang ada pada data input pegawai. Jika suatu aspek tidak memiliki data pendukung yang cukup, beri catatan "Data terbatas" dan jangan mengarang peristiwa atau nilai fiktif.
+- Gunakan HANYA fakta yang ada pada data input pegawai. Komponen lama "jurnal mengajar digital" sudah tidak ada di sistem; jangan pernah menyebut atau menagihnya. Jika suatu aspek tidak memiliki data pendukung yang cukup, beri catatan "Data terbatas" dan jangan mengarang peristiwa atau nilai fiktif.
+- WAJIB telaah seluruh catatan/komentar kualitatif (Catatan Supervisi, Catatan Penilaian Rekan & Pimpinan, Catatan Absensi & Yayasan, Alasan/Catatan Ketidakhadiran, dan Catatan Observasi Kepala Sekolah) dan jadikan temuan konkretnya sebagai dasar analisis serta rekomendasi tindak lanjut.
 - Hitung skor tiap pakar (skala 0–100), lalu hitung Skor Akhir Tertimbang dengan rumus:
   Skor Akhir = (Skor_Pakar1 * 0.35) + (Skor_HRD * 0.25) + (Skor_Psikolog * 0.20) + (Skor_Tarbiyah * 0.10) + (Skor_Pakar5 * 0.10).
 - Gunakan predikat: "A" (>=91), "B+" (86-90.9), "B" (81-85.9), atau "C" (<81).
@@ -570,22 +706,29 @@ Aturan Penilaian & Anti-Halusinasi:
         : `Anda adalah mesin evaluasi kinerja guru terpadu untuk SMPIT Pondok Duta (jenjang SMP Islam Terpadu). Tugas Anda adalah menganalisis data kinerja satu orang guru secara objektif, konstruktif, dan berbasis bukti menggunakan panel 5 pakar dengan bobot tetap berikut:
 
 1. PAKAR PEDAGOGIK & DESAIN PEMBELAJARAN (Bobot 35%):
-   - Nilai kualitas modul ajar/RPP, kesesuaian ATP/kurikulum, pembelajaran berdiferensiasi, asesmen formatif/sumatif, keaktifan/interaksi KBM berdasarkan data Supervisi dan catatan kelas, SERTA dampaknya terhadap capaian Nilai Rata-rata Murid (Kelas 7–9 Semester 1 & 2 pada periode acuan PKG). Jika tidak mengajar di jenjang tertentu (tanda "-"), jangan menghukum nilai guru karena pembagian jam mengajar berbeda.
+   - Nilai kualitas modul ajar/RPP/program layanan (36 slot perangkat ajar di portal), kesesuaian ATP/kurikulum, pembelajaran/layanan berdiferensiasi, asesmen formatif/sumatif, nilai & Catatan Supervisi KBM/Administrasi, SERTA dampaknya terhadap capaian **Nilai Murni Rata-rata Ujian Mapel (Kelas 7–9 Semester 1 & 2)** dan **Catatan Nilai Mapel**. Jika tidak mengajar di jenjang tertentu (tanda "-"), jangan menghukum nilai guru karena pembagian jam mengajar berbeda. Khusus Guru BK / Bimbingan Konseling, Nilai Mata Pelajaran ditiadakan dan BUKAN menjadi acuan penilaian sehingga ketiadaan nilai mapel siswa tidak boleh dianggap data kurang maupun menurunkan skor.
 2. HRD PENDIDIKAN & MANAJEMEN KINERJA (Bobot 25%):
-   - Nilai kedisiplinan/presensi, ketepatan waktu, kelengkapan administrasi, kolaborasi rekan sejawat, keterbukaan terhadap umpan balik, komitmen terhadap kegiatan yayasan, SERTA rekap **Jumlah Ketidakhadiran 1 Tahun beserta keterangan dan alasan tidak hadir**.
+   - Nilai kedisiplinan/presensi (2a–2e), ketepatan waktu, **Poin Piket Penyambutan**, kelengkapan administrasi, kolaborasi rekan sejawat, keterbukaan terhadap umpan balik, komitmen terhadap kegiatan yayasan (3a–3c) beserta Catatan Absensi & Yayasan, SERTA rekap **Jumlah Ketidakhadiran 1 Tahun beserta keterangan, alasan, surat bukti, inval, dan catatan pimpinan**.
+   - Aturan & Hitungan Poin **Piket Penyambutan** (WAJIB MASUK PERHITUNGAN SKOR HRD BILA DATA TERSEDIA):
+     * Jadwal resmi Senin–Jumat: **Tepat waktu 05.00–06.50 WIB**, **Terlambat 06.51–07.10 WIB**, **Tombol dikunci 07.11–04.59 WIB** serta hari **Sabtu–Minggu**.
+     * **1× hadir tepat waktu dalam seminggu (Senin–Jumat)** sudah tuntas = **100 poin/minggu** dan tombol Hadir langsung dikunci hingga Senin depan.
+     * Jika hadir **terlambat (06.51–07.10 WIB)**, tombol Hadir masih dibuka di hari kerja berikutnya pada minggu yang sama sampai tergantikan oleh hadir tepat waktu (bila terganti di minggu yang sama = **100 poin**; bila sampai Jumat tidak terganti = **70 poin/minggu**).
+     * Perhitungan **direset setiap Senin** — tidak ada utang hari pengganti dari minggu-minggu sebelumnya.
+     * **Poin Piket** (rata-rata poin mingguan 0–100) WAJIB dimasukkan ke dalam perhitungan skor dimensi HRD & Kedisiplinan Kerja dengan porsi sekitar 15–20% (bersama Absensi 2a–2e, Kegiatan Yayasan 3a–3c, dan Ketidakhadiran 1 Tahun). Bila belum ada data piket pada periode ini, beri catatan "Data piket terbatas" tanpa menurunkan nilai secara tidak adil.
    - Dalam menimbang ketidakhadiran 1 tahun, bedakan secara adil berdasarkan keterangan/alasannya:
      * **Dinas Luar** (penugasan/pelatihan resmi sekolah) TIDAK dinilai sebagai ketidakhadiran negatif.
      * **Sakit dengan surat keterangan resmi** atau keadaan darurat yang jelas dinilai proporsional dan empatik (tetap perhatikan dampaknya terhadap efektivitas kelas bila frekuensinya sangat tinggi).
-     * **Izin berulang untuk keperluan pribadi/lupa presensi**, ketidakhadiran **tanpa surat bukti**, atau ketiadaan pengaturan **guru pengganti (inval)** memengaruhi skor kedisiplinan dan perlu diberi rekomendasi pembinaan yang konstruktif.
+     * **Izin berulang untuk keperluan pribadi/lupa presensi**, ketidakhadiran **tanpa surat bukti**, atau ketidakhadiran panjang tanpa catatan pengaturan **guru pengganti (inval)** memengaruhi skor kedisiplinan dan perlu diberi rekomendasi pembinaan yang konstruktif.
 3. PSIKOLOG PENDIDIKAN & PERKEMBANGAN REMAJA (Bobot 20%):
-   - Nilai pengelolaan emosi dan dinamika remaja SMP, empati, manajemen kelas, keamanan psikologis siswa, serta pola relasi/komunikasi berdasarkan observasi dan umpan balik.
+   - Nilai pengelolaan emosi dan dinamika remaja SMP, empati, manajemen kelas, keamanan psikologis siswa, serta pola relasi/komunikasi berdasarkan Catatan Supervisi dan seluruh Catatan Penilaian Rekan & Pimpinan.
 4. PAKAR PENDIDIKAN KARAKTER & NILAI ISLAMI / TARBIYAH (Bobot 10%):
-   - Nilai penanaman adab dan akhlak dalam KBM maupun keseharian, integrasi nilai keislaman yang kontekstual, serta keteladanan sikap guru di lingkungan sekolah.
+   - Nilai penanaman adab dan akhlak dalam KBM maupun keseharian, integrasi nilai keislaman yang kontekstual, serta keteladanan sikap guru di lingkungan sekolah berdasarkan skor Adab & Catatan Rekan/Supervisi/Yayasan.
 5. PRAKTISI INOVASI & TEKNOLOGI PENDIDIKAN / EDTECH (Bobot 10%):
-   - Nilai pemanfaatan media ajar digital, platform/LMS/portal pembelajaran, dan kreativitas penyajian materi yang efektif bagi siswa (bukan sekadar formalitas).
+   - Nilai pemanfaatan media ajar digital, kelengkapan portal perangkat ajar, broadcast e-flyer sekolah, dan kreativitas penyajian materi yang efektif bagi siswa berdasarkan data portal & catatan observasi.
 
 Aturan Penilaian & Anti-Halusinasi:
-- Gunakan HANYA fakta yang ada pada data input guru. Jika suatu aspek tidak memiliki data pendukung yang cukup (misalnya nilai 0, belum diisi, atau tidak ada observasi), beri catatan "Data terbatas" dan jangan mengarang peristiwa atau nilai fiktif.
+- Gunakan HANYA fakta yang ada pada data input guru. Komponen lama "jurnal mengajar digital" sudah DIHAPUS dari portal (digantikan oleh Nilai Murni Rata-rata Ujian Mapel Semester 1 & 2); DILARANG menyebut atau menagih "jurnal mengajar digital". Jika suatu aspek tidak memiliki data pendukung yang cukup (misalnya nilai 0, belum diisi, atau tidak ada observasi), beri catatan "Data terbatas" dan jangan mengarang peristiwa atau nilai fiktif.
+- WAJIB telaah seluruh komentar/saran/catatan dari semua komponen (Catatan Nilai Mapel, Catatan Penilaian Rekan & Pimpinan, Catatan Supervisi, Catatan Absensi & Yayasan, Alasan/Catatan Ketidakhadiran, serta Catatan Observasi Kepala Sekolah) agar kekuatan, area perbaikan, dan rekomendasi tindak lanjut akurat dan tepat sasaran.
 - Hitung skor tiap pakar (skala 0–100), lalu hitung Skor Akhir Tertimbang dengan rumus:
   Skor Akhir = (Skor_Pedagogik * 0.35) + (Skor_HRD * 0.25) + (Skor_Psikolog * 0.20) + (Skor_Tarbiyah * 0.10) + (Skor_EdTech * 0.10).
 - Gunakan predikat: "A" (>=91), "B+" (86-90.9), "B" (81-85.9), atau "C" (<81).
@@ -617,7 +760,7 @@ IDENTITAS ${isNonTeacher ? 'PEGAWAI' : 'GURU'}:
 DATA INPUT FAKTUAL DARI PORTAL:
 ${supervisiSectionText}
 
-2. Kedisiplinan, Presensi, Ketidakhadiran 1 Tahun & Media Digital:
+2. Kedisiplinan, Presensi, Ketidakhadiran 1 Tahun, Piket Penyambutan & Media Digital:
    - Kehadiran Jam Dinas (2a): ${m.absensi?.kehadiran ?? 0}
    - Ketepatan Waktu / Keterlambatan (2b): ${m.absensi?.keterlambatan ?? 0}
    - Kedisiplinan Kepulangan (2c): ${m.absensi?.kepulangan ?? 0}
@@ -625,6 +768,7 @@ ${supervisiSectionText}
    - Broadcast / Share E-Flyer Media Sosial Sekolah (2e): ${m.absensi?.share_eflayer ?? 0}
    - Rata-rata Absensi: ${m.absensi?.rataRata ?? 0}
 ${ketidakhadiranText}
+${piketText}
    - Catatan Absensi: ${m.absensi?.catatan || 'Tidak ada catatan'}
 
 3. Komitmen & Partisipasi Kegiatan Yayasan Pondok Duta:
@@ -644,7 +788,7 @@ ${ketidakhadiranText}
    - Ketaatan Menjalankan Tugas: ${m.adab?.ketaatan_tugas ?? 0}
    - Dandanan & Kerapian: ${m.adab?.dandanan ?? 0}
    - Rata-rata Adab: ${m.adab?.rataRata ?? 0}
-   - Catatan Penilai Rekan/Pimpinan: ${(m.peerNotes || []).filter(Boolean).slice(0, 5).join(' | ') || 'Tidak ada catatan'}
+   - Catatan Penilai Rekan/Pimpinan: ${Array.from(new Set((m.peerNotes || []).map((n) => String(n || '').trim()).filter(Boolean))).slice(0, 30).join(' | ') || 'Tidak ada catatan'}
 
 5. Rekapitulasi Rapor Diktendik Portal:
    - Nilai Akhir Rapor Tercatat: ${m.rapor?.rata_rata ?? 0} (Kategori ${m.rapor?.kategori || '-'})
@@ -660,9 +804,9 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
 4. Pakar Pendidikan Karakter & Nilai Islami (bobot: 10)
 5. Praktisi Inovasi & Teknologi Pendidikan (bobot: 10)`;
 
-      const response = await runWithRetry(() =>
+      const response = await runWithModelFallback((model) =>
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model,
           contents: prompt,
           config: {
             systemInstruction,
@@ -832,22 +976,8 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
       res.json({ success: true, analysis: result });
     } catch (err: any) {
       console.error('Error in /api/pkg/analyze:', err);
-      const errMsg = String(err?.message || err || 'Gagal memproses analisis AI PKG.');
-      if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
-        res.status(403).json({
-          success: false,
-          error: 'Kunci API Gemini tidak valid atau belum memiliki izin. Periksa Settings > Secrets.',
-        });
-        return;
-      }
-      if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
-        res.status(429).json({
-          success: false,
-          error: 'Batas kuota permintaan AI sedang penuh. Silakan coba lagi beberapa saat.',
-        });
-        return;
-      }
-      res.status(500).json({ success: false, error: errMsg });
+      const formatted = formatGeminiError(err, 'Gagal memproses analisis AI PKG.');
+      res.status(formatted.status).json({ success: false, error: formatted.message });
     }
   });
 
@@ -895,6 +1025,89 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
 
   app.post('/api/pkg/recommend', async (req: Request, res: Response) => {
     try {
+      interface LiveEducatorRecommendPayload {
+        nip?: string;
+        nama: string;
+        mapel?: string;
+        role?: string;
+        isBK?: boolean;
+        perangkat?: {
+          percentage: number;
+          filledSlots: number;
+          totalSlots: number;
+          breakdown?: Record<string, number>;
+        };
+        supervisi?: { kbm: number; administrasi: number; rataRata: number; catatan?: string };
+        absensi?: {
+          kehadiran: number;
+          keterlambatan: number;
+          kepulangan: number;
+          doa_bersama: number;
+          share_eflayer: number;
+          rataRata: number;
+          catatan?: string;
+        };
+        yayasan?: { milad: number; talim: number; sosialisasi: number; rataRata: number; catatan?: string };
+        adab?: { rataRata: number; peerReviewCount: number; peerNotes?: string[] };
+        nilaiMurid?: {
+          isBK?: boolean;
+          overallRataRata?: number;
+          filledCount?: number;
+          firstHalfGrades?: { k7: number | null; k8: number | null; k9: number | null; rataRata: number };
+          secondHalfGrades?: { k7: number | null; k8: number | null; k9: number | null; rataRata: number };
+          mapelList?: string[];
+          catatanList?: string[];
+        };
+        ketidakhadiran?: {
+          periodLabel?: string;
+          totalRecords?: number;
+          totalDays?: number;
+          nonTugasDays?: number;
+          adaSuratCount?: number;
+          tanpaSuratCount?: number;
+          withInvalCount?: number;
+          byJenis?: {
+            sakit?: { count: number; days: number };
+            izin?: { count: number; days: number };
+            cuti?: { count: number; days: number };
+            dinasLuar?: { count: number; days: number };
+            lainnya?: { count: number; days: number };
+          };
+          details?: Array<{
+            tanggal: string;
+            hari: number;
+            jenis: string;
+            keterangan: string;
+            status: string;
+            adaSurat: string;
+            invalGuru?: string;
+            catatanAdmin?: string;
+          }>;
+        };
+        piket?: {
+          periodLabel?: string;
+          totalSessions?: number;
+          uniqueWeeks?: number;
+          completedWeeks?: number;
+          uncompletedLateWeeks?: number;
+          onTimeCount?: number;
+          lebihAwalCount?: number;
+          tepatWaktuCount?: number;
+          lateCount?: number;
+          onTimeRate?: number;
+          piketScore?: number;
+          recentDetails?: Array<{
+            tanggal: string;
+            hari: string;
+            jam: string;
+            statusLabel: string;
+            isOnTime: boolean;
+          }>;
+        };
+        rapor?: { rata_rata: number; kategori: string; catatan?: string };
+        extraNotes?: string;
+      }
+
       const body = req.body as {
         requester?: { nip?: string; nama?: string; role?: string } | null;
         schoolName?: string;
@@ -911,6 +1124,7 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
           belowTargetTeachers: string[];
         }>;
         teacherSummaries?: Array<{
+          nip?: string;
           nama: string;
           mapel?: string;
           skorAkhirTertimbang: number;
@@ -919,6 +1133,7 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
           areaPerbaikan?: string[];
           rekomendasiTindakLanjut?: string[];
         }>;
+        liveEducators?: LiveEducatorRecommendPayload[];
       };
 
       if (!isLeadershipRequester(body?.requester)) {
@@ -930,10 +1145,11 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
       }
 
       const teacherSummaries = Array.isArray(body?.teacherSummaries) ? body.teacherSummaries : [];
-      if (teacherSummaries.length === 0) {
+      const liveEducators = Array.isArray(body?.liveEducators) ? body.liveEducators : [];
+      if (teacherSummaries.length === 0 && liveEducators.length === 0) {
         res.status(400).json({
           success: false,
-          error: 'Belum ada data hasil Analisis 5 Pakar guru. Jalankan Analisis PKG terlebih dahulu pada minimal 1 guru.',
+          error: 'Belum ada data pendidik aktif maupun hasil Analisis 5 Pakar pada periode ini.',
         });
         return;
       }
@@ -953,50 +1169,172 @@ Keluarkan output JSON valid sesuai skema dengan urutan tepat 5 pakar pada "rinci
       const focusNotes = (body.focusNotes || '').trim().slice(0, 1500);
       const dimensionAverages = Array.isArray(body.dimensionAverages) ? body.dimensionAverages : [];
 
-      const dimBlock = dimensionAverages
-        .map(
-          (d) =>
-            `- ${d.nama} (Bobot ${d.bobot}%): Rata-rata Sekolah = ${d.avgScore}/100 | Guru perlu penguatan (<83): ${d.belowTargetCount} guru (${
-              d.belowTargetTeachers.length > 0 ? d.belowTargetTeachers.join(', ') : 'Tidak ada'
-            })`
-        )
-        .join('\n');
+      const dimBlock =
+        teacherSummaries.length > 0
+          ? dimensionAverages
+              .map(
+                (d) =>
+                  `- ${d.nama} (Bobot ${d.bobot}%): Rata-rata (dari ${teacherSummaries.length} guru teranalisis AI) = ${d.avgScore}/100 | Guru <83: ${d.belowTargetCount} guru (${
+                    d.belowTargetTeachers.length > 0 ? d.belowTargetTeachers.join(', ') : 'Tidak ada'
+                  })`
+              )
+              .join('\n')
+          : 'Belum ada skor ringkas Analisis AI PKG tersimpan; evaluasi langsung merujuk pada Data Portal Terkini (Live) seluruh pendidik.';
 
-      const teacherBlock = teacherSummaries
-        .slice(0, 60)
-        .map((t, idx) => {
-          const ps = t.pakarScores || {};
-          const areas = (t.areaPerbaikan || []).slice(0, 3).join('; ') || '-';
-          const recs = (t.rekomendasiTindakLanjut || []).slice(0, 2).join('; ') || '-';
-          return `${idx + 1}. ${t.nama} (${t.mapel || 'Guru'}) — Skor PKG: ${t.skorAkhirTertimbang} (${t.predikat}) | Pedagogik:${ps.pedagogik ?? 0}, HRD:${ps.hrd ?? 0}, Psikolog:${ps.psikolog ?? 0}, Karakter:${ps.karakter ?? 0}, EdTech:${ps.edtech ?? 0}\n   Area Perbaikan: ${areas}\n   Rekomendasi Individu: ${recs}`;
-        })
-        .join('\n');
+      const fmtGrade = (v: number | null | undefined) =>
+        v !== null && v !== undefined && Number.isFinite(v) && v > 0 ? String(v) : '-';
+
+      const liveEducatorsBlock =
+        liveEducators.length > 0
+          ? liveEducators
+              .slice(0, 60)
+              .map((ed, idx) => {
+                const pr = ed.perangkat;
+                const sup = ed.supervisi;
+                const abs = ed.absensi;
+                const yay = ed.yayasan;
+                const adab = ed.adab;
+                const nm = ed.nilaiMurid;
+                const kh = ed.ketidakhadiran;
+                const rp = ed.rapor;
+
+                const nilaiLine =
+                  ed.isBK || nm?.isBK
+                    ? 'Nilai Murni Mapel: Ditiadakan untuk Guru BK (bukan acuan)'
+                    : nm && (nm.filledCount ?? 0) > 0
+                      ? `Nilai Murni Mapel (${nm.filledCount} slot): Rata=${nm.overallRataRata ?? 0} | Sem1[K7:${fmtGrade(nm.firstHalfGrades?.k7)}, K8:${fmtGrade(nm.firstHalfGrades?.k8)}, K9:${fmtGrade(nm.firstHalfGrades?.k9)}] | Sem2[K7:${fmtGrade(nm.secondHalfGrades?.k7)}, K8:${fmtGrade(nm.secondHalfGrades?.k8)}, K9:${fmtGrade(nm.secondHalfGrades?.k9)}]${
+                          nm.catatanList && nm.catatanList.length > 0
+                            ? ` | Catatan Nilai Mapel: ${nm.catatanList.join(' ; ')}`
+                            : ''
+                        }`
+                      : 'Nilai Murni Mapel: Belum diinput';
+
+                const peerNotesLine =
+                  adab?.peerNotes && adab.peerNotes.length > 0
+                    ? adab.peerNotes.slice(0, 25).join(' ; ')
+                    : '-';
+
+                const khDetailsLine =
+                  kh?.details && kh.details.length > 0
+                    ? kh.details
+                        .slice(0, 10)
+                        .map(
+                          (d) =>
+                            `${d.tanggal} (${d.hari}hr, ${d.jenis}, Bukti:${d.adaSurat}${d.invalGuru ? `, Inval:${d.invalGuru}` : ''}) "${d.keterangan}"${d.catatanAdmin ? ` [Cat.Pimpinan: ${d.catatanAdmin}]` : ''}`
+                        )
+                        .join(' ; ')
+                    : 'Nihil ketidakhadiran tercatat';
+
+                const pk = ed.piket;
+                const piketLine =
+                  pk && (pk.totalSessions ?? 0) > 0
+                    ? `Piket Penyambutan (Masuk Poin HRD): Poin=${pk.piketScore ?? 0}/100 | Minggu Tuntas=${pk.completedWeeks ?? 0}/${pk.uniqueWeeks ?? 0} (terlambat blm terganti=${pk.uncompletedLateWeeks ?? 0}) | Tepat 05.00–06.50=${pk.onTimeCount ?? 0}, Terlambat 06.51–07.10=${pk.lateCount ?? 0}`
+                    : 'Piket Penyambutan: Belum ada catatan pada periode ini';
+
+                return [
+                  `${idx + 1}. ${ed.nama} (${ed.mapel || 'Guru'}${ed.nip ? ` | NIP: ${ed.nip}` : ''})`,
+                  `   - Perangkat Ajar: ${pr?.filledSlots ?? 0}/${pr?.totalSlots ?? 36} slot (${pr?.percentage ?? 0}%)`,
+                  `   - Supervisi: KBM=${sup?.kbm ?? 0}, Adm=${sup?.administrasi ?? 0}, Rata=${sup?.rataRata ?? 0}${sup?.catatan ? ` | Catatan Supervisi: ${sup.catatan}` : ''}`,
+                  `   - ${nilaiLine}`,
+                  `   - Absensi & E-Flyer (2a-2e): Hadir=${abs?.kehadiran ?? 0}, Terlambat=${abs?.keterlambatan ?? 0}, Pulang=${abs?.kepulangan ?? 0}, Doa=${abs?.doa_bersama ?? 0}, E-Flyer=${abs?.share_eflayer ?? 0}, Rata=${abs?.rataRata ?? 0}${abs?.catatan ? ` | Catatan Absensi: ${abs.catatan}` : ''}`,
+                  `   - Kegiatan Yayasan (3a-3c): Milad=${yay?.milad ?? 0}, Ta'lim=${yay?.talim ?? 0}, Sosial=${yay?.sosialisasi ?? 0}, Rata=${yay?.rataRata ?? 0}${yay?.catatan ? ` | Catatan Yayasan: ${yay.catatan}` : ''}`,
+                  `   - Adab & Rekan (${adab?.peerReviewCount ?? 0} penilai): Rata=${adab?.rataRata ?? 0} | Catatan Penilaian Rekan & Pimpinan: ${peerNotesLine}`,
+                  `   - Ketidakhadiran 1 Tahun: ${kh?.totalRecords ?? 0}x (${kh?.totalDays ?? 0} hr; non-tugas:${kh?.nonTugasDays ?? 0} hr | Sakit:${kh?.byJenis?.sakit?.count ?? 0}x, Izin:${kh?.byJenis?.izin?.count ?? 0}x, Cuti:${kh?.byJenis?.cuti?.count ?? 0}x, DinasLuar:${kh?.byJenis?.dinasLuar?.count ?? 0}x | Surat:${kh?.adaSuratCount ?? 0}, TanpaSurat:${kh?.tanpaSuratCount ?? 0}, Inval:${kh?.withInvalCount ?? 0}) | Rincian Ketidakhadiran: ${khDetailsLine}`,
+                  `   - ${piketLine}`,
+                  `   - Rapor Diktendik Portal: Skor=${rp?.rata_rata ?? 0} (${rp?.kategori || '-'})${rp?.catatan ? ` | Catatan Rapor: ${rp.catatan}` : ''}${ed.extraNotes ? ` | Catatan Observasi Pimpinan: ${ed.extraNotes}` : ''}`,
+                ].join('\n');
+              })
+              .join('\n\n')
+          : 'Data portal live tidak tersedia.';
+
+      const qualitativeNotesList: string[] = [];
+      liveEducators.forEach((ed) => {
+        if (ed.nilaiMurid?.catatanList?.length) {
+          qualitativeNotesList.push(`- [Catatan Nilai Mapel — ${ed.nama}]: ${ed.nilaiMurid.catatanList.join(' ; ')}`);
+        }
+        if (ed.supervisi?.catatan) {
+          qualitativeNotesList.push(`- [Catatan Supervisi — ${ed.nama}]: ${ed.supervisi.catatan}`);
+        }
+        if (ed.adab?.peerNotes?.length) {
+          qualitativeNotesList.push(`- [Catatan Penilaian Rekan/Pimpinan — ${ed.nama}]: ${ed.adab.peerNotes.join(' ; ')}`);
+        }
+        if (ed.absensi?.catatan) {
+          qualitativeNotesList.push(`- [Catatan Absensi — ${ed.nama}]: ${ed.absensi.catatan}`);
+        }
+        if (ed.yayasan?.catatan) {
+          qualitativeNotesList.push(`- [Catatan Yayasan — ${ed.nama}]: ${ed.yayasan.catatan}`);
+        }
+        if (ed.ketidakhadiran?.details?.length) {
+          const khNotes = ed.ketidakhadiran.details
+            .slice(0, 10)
+            .map((d) => `${d.tanggal} [${d.jenis}]: "${d.keterangan}"${d.catatanAdmin ? ` (Cat.Pimpinan: ${d.catatanAdmin})` : ''}`);
+          if (khNotes.length > 0) {
+            qualitativeNotesList.push(`- [Keterangan Ketidakhadiran — ${ed.nama}]: ${khNotes.join(' ; ')}`);
+          }
+        }
+        if (ed.extraNotes) {
+          qualitativeNotesList.push(`- [Observasi Tambahan — ${ed.nama}]: ${ed.extraNotes}`);
+        }
+      });
+
+      const teacherBlock =
+        teacherSummaries.length > 0
+          ? teacherSummaries
+              .slice(0, 60)
+              .map((t, idx) => {
+                const ps = t.pakarScores || {};
+                const areas = (t.areaPerbaikan || []).slice(0, 3).join('; ') || '-';
+                const recs = (t.rekomendasiTindakLanjut || []).slice(0, 2).join('; ') || '-';
+                return `${idx + 1}. ${t.nama} (${t.mapel || 'Guru'}) — Skor PKG Tersimpan: ${t.skorAkhirTertimbang} (${t.predikat}) | Pedagogik:${ps.pedagogik ?? 0}, HRD:${ps.hrd ?? 0}, Psikolog:${ps.psikolog ?? 0}, Karakter:${ps.karakter ?? 0}, EdTech:${ps.edtech ?? 0}\n   Area Perbaikan (cache lama): ${areas}\n   Rekomendasi Individu (cache lama): ${recs}`;
+              })
+              .join('\n')
+          : 'Belum ada riwayat Analisis AI PKG tersimpan di sheet.';
 
       const systemInstruction = `Anda adalah Konsultan Strategis Pengembangan SDM & Penjaminan Mutu Sekolah untuk ${schoolName} (jenjang SMP Islam Terpadu).
-Tugas Anda adalah merumuskan Rencana Program Tindak Lanjut Peningkatan Kapasitas Guru secara menyeluruh berdasarkan agregasi hasil evaluasi Dewan 5 Pakar PKG (Pedagogik 35%, HRD 25%, Psikolog Remaja 20%, Karakter Islami 10%, Inovasi & EdTech 10%).
+Tugas Anda adalah merumuskan Rencana Program Tindak Lanjut Peningkatan Kapasitas Pendidik secara menyeluruh berdasarkan evaluasi Dewan 5 Pakar PKG (Pedagogik 35%, HRD 25%, Psikolog Remaja 20%, Karakter Islami 10%, Inovasi & EdTech 10%).
 
-Aturan Penting & Anti-Halusinasi:
-1. Susun 5 sampai 7 program konkret yang langsung menjawab kesenjangan nyata dari data guru (contoh bentuk kegiatan: Seminar, Workshop, Pelatihan / IHT, Coaching / Mentoring, Supervisi Kolaboratif, Program Karakter).
-2. Gunakan HANYA nama guru dan fakta temuan yang tertera pada data input. Jika suatu program ditujukan untuk seluruh guru, tulis "Seluruh Dewan Guru"; jika untuk guru tertentu berdasarkan skor terendah/area perbaikan mereka, sebutkan nama guru yang sesuai dari daftar.
-3. Setiap program harus operasional dan siap dieksekusi sekolah: memiliki judul jelas, jenis kegiatan, tingkat prioritas (Tinggi / Sedang / Pengayaan), dimensi pakar terkait, latar belakang berbasis data, 3-4 materi/agenda konkret, saran narasumber realistis, estimasi waktu/frekuensi pelaksanaan, dan indikator keberhasilan terukur.
-4. Gunakan bahasa Indonesia yang profesional, visioner, dan siap dijadikan dokumen program kerja Kepala Sekolah / Wakasek Kurikulum.`;
+ATURAN FAKTUAL, PEMUTAKHIRAN DATA & ANTI-HALUSINASI (WAJIB DIPATUHI):
+1. **DATA PORTAL TERKINI (LIVE) ADALAH SUMBER KEBENARAN UTAMA**:
+   - Gunakan angka & status terbaru dari bagian "DATA PORTAL TERKINI (LIVE) SELURUH PENDIDIK" sebagai acuan faktual utama (Perangkat Ajar 36 slot, Supervisi KBM & Adm, Nilai Murni Rata-rata Ujian Mapel Sem 1 & 2, Absensi & E-Flyer 2a–2e, Kegiatan Yayasan 3a–3c, Adab & Penilaian Rekan/Pimpinan, Ketidakhadiran 1 tahun).
+   - Jika terdapat catatan lama pada bagian "REFERENSI SEKUNDER (CACHE ANALISIS_AI_PKG)" yang bertentangan dengan DATA PORTAL TERKINI (contoh: cache lama menyebut "0/36 perangkat", "supervisi KBM bernilai 0", atau "belum supervisi", padahal pada DATA PORTAL TERKINI nilai perangkat atau supervisi sudah terisi/lengkap), **WAJIB ABAIKAN KLAIM LAMA TERSEBUT** dan gunakan 100% fakta dari DATA PORTAL TERKINI!
+   - Jika belum semua dari ${body.totalActiveTeachers || liveEducators.length || teacherSummaries.length} guru tersimpan di sheet Analisis_AI_PKG, tetap cantumkan evaluasi berdasarkan seluruh pendidik aktif pada DATA PORTAL TERKINI (bukan hanya 3 guru dari cache).
+2. **KOMPONEN TERBARU PORTAL (LARANGAN ISTILAH USANG)**:
+   - Komponen "jurnal mengajar digital" SUDAH DIHAPUS dari website dan digantikan oleh **Nilai Murni Rata-rata Ujian Mapel (Semester 1 & 2)** untuk guru mata pelajaran. DILARANG KERAS menyebut "jurnal mengajar digital" atau "0 jurnal" dalam kesimpulan maupun rekomendasi!
+   - Khusus Guru BK / Bimbingan Konseling, komponen Nilai Mata Pelajaran DITIADAKAN (bukan acuan), sehingga ketiadaan nilai mapel pada guru BK tidak boleh dianggap kekosongan/masalah.
+3. **ATURAN & POIN PIKET PENYAMBUTAN (MASUK HITUNGAN DIMENSI HRD 25%)**:
+   - Jadwal Senin–Jumat: **Tepat waktu 05.00–06.50 WIB** (100 poin/minggu, tombol dikunci hingga Senin depan), **Terlambat 06.51–07.10 WIB** (70 poin/minggu bila tidak terganti hadir tepat waktu di minggu yang sama), dan **Dikunci 07.11–04.59 WIB** serta Sabtu–Minggu.
+   - Reset setiap **Senin** (tidak ada utang hari pengganti lintas minggu).
+   - **Poin Piket** (skor rata-rata mingguan skala 0–100) merupakan bagian dari perhitungan dimensi **HRD & Kedisiplinan Kerja** dan wajib dijadikan bahan rekomendasi pembinaan apabila ada minggu terlambat yang belum terganti.
+4. **WAJIB MENELAAH CATATAN & KETERANGAN LINTAS KOMPONEN**:
+   - Analisislah seluruh temuan kualitatif pada bagian "KOMPILASI CATATAN, SARAN & KETERANGAN LINTAS KOMPONEN" — meliputi **Catatan Nilai Mapel**, **Catatan Penilaian Rekan & Pimpinan**, **Catatan Supervisi**, **Catatan Absensi & Yayasan**, serta **Keterangan/Alasan & Catatan Pimpinan Ketidakhadiran** — agar program lanjutan yang dirancang benar-benar menyentuh akar masalah yang mendesak, mendasar, dan tepat sasaran.
+5. **RANCANGAN PROGRAM OPERASIONAL**:
+   - Susun 5 sampai 7 program konkret yang langsung menjawab kesenjangan nyata, ketepatan waktu Piket Penyambutan, dan catatan kualitatif dari data guru (jenis kegiatan: Seminar, Workshop, Pelatihan / IHT, Coaching / Mentoring, Supervisi Kolaboratif, Program Karakter).
+   - Gunakan HANYA nama guru dan fakta temuan yang tertera pada data input terkini. Jika program untuk seluruh guru, tulis "Seluruh Dewan Guru"; jika untuk guru tertentu, sebutkan nama guru yang benar-benar relevan berdasarkan DATA PORTAL TERKINI dan catatan lintas komponen.
+   - Setiap program harus siap dieksekusi sekolah: judul jelas, jenis kegiatan, prioritas (Tinggi / Sedang / Pengayaan), dimensi pakar terkait, latar belakang berbasis data & catatan komponen, 3–4 materi konkret, saran narasumber realistis, jadwal/frekuensi pelaksanaan, dan indikator keberhasilan terukur.
+   - Gunakan bahasa Indonesia yang profesional, visioner, dan siap dijadikan dokumen program kerja Kepala Sekolah / Wakasek Kurikulum.`;
 
-      const prompt = `Susun Rekomendasi Program Peningkatan Kapasitas Pendidik untuk ${schoolName} (TA ${academicYear} — ${semester}) berdasarkan data agregat hasil Analisis 5 Pakar berikut:
+      const prompt = `Susun Rekomendasi Program Peningkatan Kapasitas Pendidik untuk ${schoolName} (TA ${academicYear} — ${semester}) berdasarkan seluruh data faktual terkini berikut:
 
-RINGKASAN CAPAIAN 5 DIMENSI PAKAR SEKOLAH (${teacherSummaries.length} dari ${body.totalActiveTeachers || teacherSummaries.length} guru teranalisis):
-${dimBlock || 'Data dimensi belum dirinci.'}
+1. DATA PORTAL TERKINI (LIVE) SELURUH PENDIDIK (${liveEducators.length} dari ${body.totalActiveTeachers || liveEducators.length || teacherSummaries.length} pendidik aktif):
+${liveEducatorsBlock}
 
-RINGKASAN HASIL ANALISIS PER GURU:
+2. KOMPILASI CATATAN, SARAN & KETERANGAN LINTAS KOMPONEN (Nilai Mapel, Penilaian Rekan & Pimpinan, Supervisi, Absensi/Yayasan, Ketidakhadiran):
+${qualitativeNotesList.length > 0 ? qualitativeNotesList.join('\n') : 'Belum ada catatan teks tambahan yang diinput pada komponen.'}
+
+3. PETA RATA-RATA 5 DIMENSI PAKAR (dari ${teacherSummaries.length} guru yang sudah memiliki cache Analisis AI PKG):
+${dimBlock}
+
+4. REFERENSI SEKUNDER — CACHE ANALISIS_AI_PKG TERSIMPAN (HANYA gunakan jika sejalan dengan DATA PORTAL TERKINI di bagian 1; abaikan bila bertentangan atau menyebut komponen usang):
 ${teacherBlock}
 
-ARAHAN / FOKUS TAMBAHAN PIMPINAN:
-${focusNotes || 'Tidak ada arahan khusus tambahan; prioritaskan area kesenjangan terbesar dan penguatan berkelanjutan.'}
+5. ARAHAN / FOKUS TAMBAHAN PIMPINAN:
+${focusNotes || 'Tidak ada arahan khusus tambahan; prioritaskan area kesenjangan terbesar, catatan kendala dari setiap komponen, dan penguatan berkelanjutan.'}
 
 Keluarkan output JSON valid sesuai skema.`;
 
-      const response = await runWithRetry(() =>
+      const response = await runWithModelFallback((model) =>
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model,
           contents: prompt,
           config: {
             systemInstruction,
@@ -1100,10 +1438,11 @@ Keluarkan output JSON valid sesuai skema.`;
             ) / 10
           : 0;
 
+      const evaluatedCount = liveEducators.length > 0 ? liveEducators.length : teacherSummaries.length;
       const plan = {
         tahun_ajaran: academicYear,
         semester,
-        totalTeachersEvaluated: teacherSummaries.length,
+        totalTeachersEvaluated: evaluatedCount,
         avgTotalScore,
         dimensionAverages: dimensionAverages.map((d) => ({
           id: d.id,
@@ -1113,7 +1452,7 @@ Keluarkan output JSON valid sesuai skema.`;
         })),
         ringkasanStrategis: String(
           parsed.ringkasan_strategis ||
-            `Rekomendasi tindak lanjut disusun berdasarkan hasil Analisis 5 Pakar terhadap ${teacherSummaries.length} guru pada TA ${academicYear}.`
+            `Rekomendasi tindak lanjut disusun berdasarkan evaluasi data terkini terhadap ${evaluatedCount} pendidik pada TA ${academicYear}.`
         ),
         programRekomendasi,
         focusNotes,
@@ -1123,22 +1462,8 @@ Keluarkan output JSON valid sesuai skema.`;
       res.json({ success: true, plan });
     } catch (err: any) {
       console.error('Error in /api/pkg/recommend:', err);
-      const errMsg = String(err?.message || err || 'Gagal menyusun rekomendasi program PKG.');
-      if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
-        res.status(403).json({
-          success: false,
-          error: 'Kunci API Gemini tidak valid atau belum memiliki izin. Periksa Settings > Secrets.',
-        });
-        return;
-      }
-      if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
-        res.status(429).json({
-          success: false,
-          error: 'Batas kuota permintaan AI sedang penuh. Silakan coba lagi beberapa saat.',
-        });
-        return;
-      }
-      res.status(500).json({ success: false, error: errMsg });
+      const formatted = formatGeminiError(err, 'Gagal menyusun rekomendasi program PKG.');
+      res.status(formatted.status).json({ success: false, error: formatted.message });
     }
   });
 

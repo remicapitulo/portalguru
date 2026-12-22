@@ -4202,10 +4202,10 @@ function deletePiketFromSheet(id, rowIndex) {
                 <div>
                   <h4 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                     <FolderOpen className="w-4 h-4 text-fuchsia-600" />
-                    <span>Folder Penyimpanan Bukti Google Drive (4 Subfolder)</span>
+                    <span>Folder Penyimpanan Bukti &amp; Header Database (A–F)</span>
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Raport Guru &gt; Laporan Update Sosmed — otomatis menyimpan screenshot Bukti 1 s.d. Bukti 4
+                    Raport Guru &gt; Laporan Update Sosmed — 1 bukti screenshot per laporan, nama file asli tersimpan di kolom F
                   </p>
                 </div>
 
@@ -4222,29 +4222,24 @@ function deletePiketFromSheet(id, rowIndex) {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                  <span className="font-bold text-slate-800 block">1. Bukti Update (Screenshoot) 1</span>
+                  <span className="font-bold text-slate-800 block">Kolom E • Bukti Update (Screenshoot) 1</span>
                   <code className="text-[10px] text-slate-600 font-mono break-all">
                     1X8toPB6eS9zrWvyNGeQt-qrlc_Gm4HrsqD1i0TRn9YigjstMY7rvsdwdQo7qegfsL9-4qb1u
                   </code>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                  <span className="font-bold text-slate-800 block">2. Bukti Update (Screenshoot) 2</span>
-                  <code className="text-[10px] text-slate-600 font-mono break-all">
-                    1zsVrS_PECmdPlqSKOq87kbiH8o8RPR8VGdmPsKomgHFlO4DD4gfqtdpruJc3iMeHfebdjri2
-                  </code>
+                  <span className="font-bold text-slate-800 block">Kolom F • Nama File Asli</span>
+                  <p className="text-[10px] text-slate-600 leading-relaxed">
+                    Otomatis menyimpan nama file screenshot asli (pengganti kolom bukti 2, 3, dan 4) sebagai acuan utama deteksi duplikat.
+                  </p>
                 </div>
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                  <span className="font-bold text-slate-800 block">3. Bukti Update (Screenshoot) 3</span>
-                  <code className="text-[10px] text-slate-600 font-mono break-all">
-                    13ywN4mi08nVKkW1FUKV4uRQd7g6aYXZXQmlEy09nMeZd0zL4IZdrtsTpeEhKeTTFSOnZP5lY
-                  </code>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                  <span className="font-bold text-slate-800 block">4. Bukti Update (Screenshoot) 4</span>
-                  <code className="text-[10px] text-slate-600 font-mono break-all">
-                    13B_LX0hLZXlZ1a6djk7D5k_5NXWEbNk7WRCxAPAhOYGWKqoElqZtNWRhXhpSCm7AdumuiX9W
-                  </code>
-                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                <span className="font-bold text-slate-800">Urutan Header Sheet (A–F): </span>
+                <span className="font-mono text-[10px]">
+                  Timestamp | Tanggal Update | Nama | Update Iklan/Eflayer di? | Bukti Update (Screenshoot) 1 | Nama File Asli
+                </span>
               </div>
 
               <div className="p-4 rounded-xl bg-fuchsia-50/60 border border-fuchsia-200 space-y-2 text-xs">

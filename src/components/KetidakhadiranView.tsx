@@ -1192,7 +1192,7 @@ function uploadBuktiKetidakhadiran(fileData, meta) {
               <span>Ketidakhadiran</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-              Sistem pencatatan izin, sakit, cuti, dan penugasan dinas luar Pendidik SMPIT Pondok Duta yang terintegrasi langsung dengan database presensi &amp; kinerja.
+              Sistem pencatatan izin, sakit, cuti, dan penugasan dinas luar Pendidik SMPIT Pondok Duta.
             </p>
           </div>
 

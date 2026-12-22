@@ -22,6 +22,7 @@ import {
 import {
   isAdminOrKepsek,
   isTendikOrOBRole,
+  isBKSubjectOrTeacher,
   canAccessDataGuru as checkCanAccessDataGuru,
   canAccessRekomendasi as checkCanAccessRekomendasi,
 } from '../utils/roles';
@@ -140,14 +141,20 @@ export const SIDEBAR_MENU_ITEMS: MenuItemConfig[] = [
 
 export function getVisibleMenuItems(options: {
   role?: string;
+  mapel?: string;
+  isAdmin?: boolean;
+  isWakasek?: boolean;
   canAccessDataGuru?: boolean;
   canAccessRekomendasi?: boolean;
 }): MenuItemConfig[] {
   const role = options.role || 'Guru';
-  const isAdmin = isAdminOrKepsek({ role });
+  const mapel = options.mapel || '';
+  const isAdmin = options.isAdmin ?? isAdminOrKepsek({ role });
+  const isWakasek = options.isWakasek ?? false;
   const hasDataGuruAccess = options.canAccessDataGuru ?? checkCanAccessDataGuru({ role });
   const hasRekomendasiAccess = options.canAccessRekomendasi ?? checkCanAccessRekomendasi({ role });
   const isTendikOrOB = isTendikOrOBRole({ role });
+  const isBKTeacher = !isAdmin && !isWakasek && isBKSubjectOrTeacher({ role, mapel });
 
   return SIDEBAR_MENU_ITEMS.filter((item) => {
     if (item.id === 'data-guru') {
@@ -170,6 +177,9 @@ export function getVisibleMenuItems(options: {
         item.id === 'penilaian'
       );
     }
+    if (isBKTeacher && item.id === 'nilai-murid') {
+      return false;
+    }
     return true;
   });
 }
@@ -182,6 +192,8 @@ interface SidebarProps {
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
   role?: string;
+  mapel?: string;
+  isWakasek?: boolean;
   canAccessDataGuru?: boolean;
   canAccessRekomendasi?: boolean;
   onLogout: () => void;
@@ -197,6 +209,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isCollapsed = false,
   onToggleCollapse,
   role = 'Guru',
+  mapel = '',
+  isWakasek = false,
   canAccessDataGuru: canAccessDataGuruProp,
   canAccessRekomendasi: canAccessRekomendasiProp,
   onLogout,
@@ -205,6 +219,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const visibleMenuItems = getVisibleMenuItems({
     role,
+    mapel,
+    isWakasek,
     canAccessDataGuru: canAccessDataGuruProp,
     canAccessRekomendasi: canAccessRekomendasiProp,
   });

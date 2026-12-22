@@ -530,7 +530,7 @@ export const PerangkatView: React.FC<PerangkatViewProps> = ({
               Perangkat Pembelajaran
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Dukungan upload langsung multi-file dengan penomoran otomatis (Contoh: MODUL1, MODUL2, dst.) khusus pendidik mata pelajaran.
+              Kelola dan unggah dokumen administrasi pembelajaran (Modul Ajar/RPP, CP, ATP, KKTP, Prota, dan Promes) untuk Kelas 7–9 pada setiap semester.
             </p>
           </div>
 

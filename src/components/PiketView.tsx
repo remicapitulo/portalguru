@@ -33,11 +33,21 @@ import { isAdminOrKepsek } from '../utils/roles';
 import {
   INDONESIAN_MONTHS,
   InternetTimeResult,
+  PIKET_END_LABEL,
+  PIKET_LATE_START_LABEL,
+  PIKET_LOCK_END_LABEL,
+  PIKET_LOCK_START_LABEL,
+  PIKET_ONTIME_END_LABEL,
+  PIKET_START_LABEL,
   calculateBearingDegrees,
+  classifyPiketPunctuality,
   fetchTrustedInternetTime,
   formatTanggalIndo,
+  getIsoWeekKey,
   getWibPartsFromEpoch,
   haversineDistanceMeters,
+  isPiketTimeWindowOpen,
+  isPiketWeekday,
   isValidCoordinate,
   normalizeCoordinateString,
   normalizeRadiusMeter,
@@ -394,10 +404,42 @@ export const PiketView: React.FC<PiketViewProps> = ({
     ) || null;
   }, [todayAttendanceList, cleanUserNip]);
 
-  // Can click "Hadir" ONLY if: logged in, GPS active, target configured, within 50m radius, not yet checked in today
+  // Weekly rule (Mon–Fri, resets every Monday, no cross-week carryover):
+  // - 05.00–06.50 WIB: Tepat waktu (1x/week fulfills obligation -> button locked until next Monday)
+  // - 06.51–07.10 WIB: Terlambat (button stays open Mon–Fri until replaced by an on-time check-in in the same week)
+  // - 07.11–04.59 WIB & Saturday–Sunday: Button locked
+  const currentWeekKey = getIsoWeekKey(todayYmd);
+  const isWeekend = !isPiketWeekday(todayYmd);
+  const isTimeOpen = isPiketTimeWindowOpen(liveClock.timeHms);
+
+  const myWeekRecords = useMemo(() => {
+    if (!cleanUserNip || !currentWeekKey) return [];
+    return (piketList || []).filter((p) => {
+      const pNip = String(p.nip || '').replace(/^T-|^USR-/, '').trim().toLowerCase();
+      if (pNip !== cleanUserNip) return false;
+      const dateStr = String(p.tanggal || '').slice(0, 10);
+      return getIsoWeekKey(dateStr) === currentWeekKey && isPiketWeekday(dateStr);
+    });
+  }, [piketList, cleanUserNip, currentWeekKey]);
+
+  const hasOnTimeThisWeek = useMemo(
+    () => myWeekRecords.some((r) => classifyPiketPunctuality(r.jam_kehadiran).isOnTime),
+    [myWeekRecords]
+  );
+  const hasLateThisWeek = useMemo(
+    () => myWeekRecords.some((r) => classifyPiketPunctuality(r.jam_kehadiran).status === 'terlambat'),
+    [myWeekRecords]
+  );
+  const needsReplacementThisWeek = hasLateThisWeek && !hasOnTimeThisWeek;
+
+  // Can click "Hadir" only when: logged in, not yet checked in today, weekday (Mon–Fri),
+  // not yet fulfilled with an on-time check-in this week, inside 05.00–07.10 WIB, GPS active & in radius.
   const canCheckIn = Boolean(
     currentUser &&
       !myTodayRecord &&
+      !isWeekend &&
+      !hasOnTimeThisWeek &&
+      isTimeOpen &&
       targetConfigured &&
       gpsStatus === 'active' &&
       gpsFix &&
@@ -408,6 +450,15 @@ export const PiketView: React.FC<PiketViewProps> = ({
   const lockReason = useMemo(() => {
     if (!currentUser) return 'Silakan login terlebih dahulu untuk melakukan absensi piket.';
     if (myTodayRecord) return null;
+    if (isWeekend) {
+      return `Tombol Hadir dikunci pada hari Sabtu dan Minggu. Absensi Piket Penyambutan hanya dibuka Senin–Jumat pukul ${PIKET_START_LABEL}–${PIKET_END_LABEL} WIB.`;
+    }
+    if (hasOnTimeThisWeek) {
+      return 'Kewajiban piket minggu ini sudah tuntas (sudah hadir tepat waktu). Tombol Hadir dikunci dan dibuka kembali hari Senin depan.';
+    }
+    if (!isTimeOpen) {
+      return `Tombol Hadir dikunci di luar jam piket (${PIKET_LOCK_START_LABEL}–${PIKET_LOCK_END_LABEL} WIB). Jam buka: ${PIKET_START_LABEL}–${PIKET_END_LABEL} WIB (tepat waktu ${PIKET_START_LABEL}–${PIKET_ONTIME_END_LABEL}, terlambat ${PIKET_LATE_START_LABEL}–${PIKET_END_LABEL}).`;
+    }
     if (!targetConfigured) {
       return isAdmin
         ? 'Titik koordinat GPS sekolah belum ditentukan. Klik "Atur Lokasi GPS" di kanan atas.'
@@ -421,7 +472,7 @@ export const PiketView: React.FC<PiketViewProps> = ({
       return `Anda berada ${formatDistance(distanceMeter)} dari titik lokasi (${Math.round(distanceMeter - radiusMeter)} m di luar radius ${radiusMeter} m). Tombol Hadir dikunci.`;
     }
     return null;
-  }, [currentUser, myTodayRecord, targetConfigured, isAdmin, gpsStatus, gpsFix, distanceMeter, radiusMeter]);
+  }, [currentUser, myTodayRecord, isWeekend, hasOnTimeThisWeek, isTimeOpen, targetConfigured, isAdmin, gpsStatus, gpsFix, distanceMeter, radiusMeter]);
 
   // Submit attendance
   const handleCheckIn = async () => {
@@ -595,6 +646,8 @@ export const PiketView: React.FC<PiketViewProps> = ({
         nama: string;
         mapel: string;
         total: number;
+        onTimeCount: number;
+        lateCount: number;
         months: number[];
         lastDate: string;
         lastTime: string;
@@ -611,6 +664,8 @@ export const PiketView: React.FC<PiketViewProps> = ({
           nama: item.nama,
           mapel: item.mapel || '',
           total: 0,
+          onTimeCount: 0,
+          lateCount: 0,
           months: new Array(12).fill(0),
           lastDate: item.tanggal,
           lastTime: item.jam_kehadiran,
@@ -618,6 +673,9 @@ export const PiketView: React.FC<PiketViewProps> = ({
         map.set(key, entry);
       }
       entry.total += 1;
+      const pInfo = classifyPiketPunctuality(item.jam_kehadiran);
+      if (pInfo.status === 'terlambat') entry.lateCount += 1;
+      else if (pInfo.isOnTime) entry.onTimeCount += 1;
       const m = /^\d{4}-(\d{2})-/.exec(String(item.tanggal || ''));
       if (m) {
         const mIdx = Number(m[1]) - 1;
@@ -638,6 +696,19 @@ export const PiketView: React.FC<PiketViewProps> = ({
     });
   }, [filteredReportRows]);
 
+  const reportPunctualityStats = useMemo(() => {
+    let onTime = 0;
+    let late = 0;
+    for (const item of filteredReportRows) {
+      const info = classifyPiketPunctuality(item.jam_kehadiran);
+      if (info.status === 'terlambat') late += 1;
+      else if (info.isOnTime) onTime += 1;
+    }
+    const counted = onTime + late;
+    const rate = counted > 0 ? Math.round((onTime / counted) * 1000) / 10 : 0;
+    return { onTime, late, rate };
+  }, [filteredReportRows]);
+
   const activePeriodLabel = useMemo(() => {
     if (rekapMode === 'harian') return formatTanggalIndo(filterDate);
     if (rekapMode === 'bulanan') return `${INDONESIAN_MONTHS[filterMonth]} ${filterYear}`;
@@ -656,17 +727,17 @@ export const PiketView: React.FC<PiketViewProps> = ({
         body = filteredReportRows
           .map(
             (r, idx) =>
-              `${idx + 1}. ${r.nama} (${r.hari}, ${formatTanggalIndo(r.tanggal)} - ${r.jam_kehadiran} WIB)`
+              `${idx + 1}. ${r.nama} (${r.hari}, ${formatTanggalIndo(r.tanggal)} - ${r.jam_kehadiran} WIB · ${classifyPiketPunctuality(r.jam_kehadiran).shortLabel})`
           )
           .join('\n');
-        body += `\n\nTotal Hadir: *${filteredReportRows.length} Guru*`;
+        body += `\n\nTotal Hadir: *${filteredReportRows.length} Guru* (Tepat waktu: ${reportPunctualityStats.onTime}, Terlambat: ${reportPunctualityStats.late})`;
       }
     } else {
       if (teacherSummaryList.length === 0) {
         body = '_Belum ada data kehadiran piket pada periode ini._';
       } else {
         body = teacherSummaryList
-          .map((t, idx) => `${idx + 1}. ${t.nama}: *${t.total} hari*`)
+          .map((t, idx) => `${idx + 1}. ${t.nama}: *${t.total} hari* (Tepat waktu: ${t.onTimeCount}, Terlambat: ${t.lateCount})`)
           .join('\n');
         body += `\n\nTotal Kehadiran: *${filteredReportRows.length} catatan* (${teacherSummaryList.length} guru)`;
       }
@@ -685,7 +756,7 @@ export const PiketView: React.FC<PiketViewProps> = ({
 
   // Export CSV (Excel-friendly UTF-8 BOM)
   const handleExportCsv = () => {
-    const headers = ['No', 'Nama Guru', 'NIP/NIK', 'Mapel', 'Hari', 'Tanggal', 'Jam Kehadiran (WIB)', 'Jarak (m)'];
+    const headers = ['No', 'Nama Guru', 'NIP/NIK', 'Mapel', 'Hari', 'Tanggal', 'Jam Kehadiran (WIB)', 'Status Waktu', 'Jarak (m)'];
     const lines = [
       headers.map(escapeCsvCell).join(','),
       ...filteredReportRows.map((r, idx) =>
@@ -697,6 +768,7 @@ export const PiketView: React.FC<PiketViewProps> = ({
           r.hari,
           r.tanggal,
           r.jam_kehadiran,
+          classifyPiketPunctuality(r.jam_kehadiran).shortLabel,
           r.jarak_meter !== undefined ? r.jarak_meter : '',
         ]
           .map(escapeCsvCell)
@@ -753,13 +825,13 @@ export const PiketView: React.FC<PiketViewProps> = ({
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-emerald-300">
               <MapPin className="w-4 h-4 shrink-0" />
-              <span>Absensi GPS Radius {radiusMeter} Meter &bull; Jam Internet (WIB)</span>
+              <span>Absensi GPS Radius {radiusMeter} Meter</span>
             </div>
             <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
               Piket Penyambutan
             </h1>
             <p className="text-xs sm:text-sm text-emerald-100/85 max-w-2xl leading-relaxed">
-              Presensi kehadiran guru piket penyambutan otomatis mengikuti jam internet/provider dalam radius melingkar {radiusMeter} m dari titik koordinat sekolah.
+              Pencatatan kehadiran guru piket penyambutan siswa di lingkungan SMPIT Pondok Duta berdasarkan lokasi GPS sekolah dan waktu real-time.
             </p>
           </div>
 
@@ -1096,7 +1168,27 @@ export const PiketView: React.FC<PiketViewProps> = ({
                       ) : (
                         <WifiOff className="w-3.5 h-3.5 text-amber-400" />
                       )}
-                      <span>{timeSync.isVerifiedInternet ? 'Jam Provider / Internet' : 'Mode Offline'}</span>
+                      <span>
+                        {(() => {
+                          try {
+                            const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta';
+                            const tzShort =
+                              new Intl.DateTimeFormat('id-ID', {
+                                timeZoneName: 'short',
+                                timeZone: tz,
+                              })
+                                .formatToParts(new Date())
+                                .find((p) => p.type === 'timeZoneName')?.value || 'WIB';
+                            return timeSync.isVerifiedInternet
+                              ? `Zona Waktu: ${tzShort} (${tz})`
+                              : `Mode Offline · ${tzShort}`;
+                          } catch {
+                            return timeSync.isVerifiedInternet
+                              ? 'Zona Waktu: WIB (Asia/Jakarta)'
+                              : 'Mode Offline';
+                          }
+                        })()}
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -1132,6 +1224,20 @@ export const PiketView: React.FC<PiketViewProps> = ({
                           {myTodayRecord.hari}, {formatTanggalIndo(myTodayRecord.tanggal)} pukul{' '}
                           <strong>{myTodayRecord.jam_kehadiran} WIB</strong>
                         </p>
+                        {(() => {
+                          const info = classifyPiketPunctuality(myTodayRecord.jam_kehadiran);
+                          return (
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                                info.isOnTime
+                                  ? 'bg-emerald-500/25 border-emerald-300/40 text-emerald-100'
+                                  : 'bg-amber-500/25 border-amber-300/40 text-amber-100'
+                              }`}
+                            >
+                              {info.label}
+                            </span>
+                          );
+                        })()}
                         {myTodayRecord.jarak_meter !== undefined && (
                           <p className="text-[11px] text-emerald-200/85">
                             Terverifikasi dalam jarak {formatDistance(myTodayRecord.jarak_meter)} dari titik lokasi.
@@ -1184,13 +1290,31 @@ export const PiketView: React.FC<PiketViewProps> = ({
                     )
                   )}
 
+                  {!myTodayRecord && needsReplacementThisWeek && !isWeekend && !hasOnTimeThisWeek && (
+                    <p className="text-[11.5px] text-center text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 leading-relaxed font-medium">
+                      Anda sebelumnya hadir <strong>terlambat</strong> minggu ini. Tombol Hadir masih dibuka pada hari kerja (Senin–Jumat) sampai Anda hadir tepat waktu ({PIKET_START_LABEL}–{PIKET_ONTIME_END_LABEL} WIB) sebagai pengganti. Perhitungan direset setiap Senin.
+                    </p>
+                  )}
+
+                  <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2.5 text-[11px] text-slate-600 leading-relaxed space-y-1">
+                    <div className="flex items-start gap-1.5">
+                      <Info className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Senin–Jumat:</strong> Tepat waktu <strong>{PIKET_START_LABEL}–{PIKET_ONTIME_END_LABEL}</strong> • Terlambat <strong>{PIKET_LATE_START_LABEL}–{PIKET_END_LABEL}</strong> • Dikunci <strong>{PIKET_LOCK_START_LABEL}–{PIKET_LOCK_END_LABEL} WIB</strong> &amp; Sabtu–Minggu.
+                      </span>
+                    </div>
+                    <p className="pl-5 text-[10.5px] text-slate-500">
+                      Jika sudah hadir tepat waktu <strong>1×/minggu</strong>, tombol Hadir dikunci hingga Senin depan. Jika hadir terlambat, tombol tetap dibuka hingga diganti hadir tepat waktu di minggu yang sama (direset setiap Senin). Ketepatan waktu masuk hitungan poin <strong>Analisis PKG</strong>.
+                    </p>
+                  </div>
+
                   <div className="flex items-center justify-center gap-1.5 text-[10.5px] text-slate-500">
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     <span className="truncate">Waktu dari server internet ({timeSync.source}).</span>
                   </div>
 
                   <p className="text-[10.5px] text-slate-400 text-center leading-relaxed">
-                    HP wajib mengaktifkan GPS. Absensi dicatat 1 kali per hari ke sheet database <strong>Piket</strong> (WIB).
+                    HP wajib mengaktifkan GPS. Absensi dicatat maksimal 1× per hari pada hari kerja (Senin–Jumat).
                   </p>
                 </div>
               </div>
@@ -1234,12 +1358,32 @@ export const PiketView: React.FC<PiketViewProps> = ({
                         {item.mapel || 'Guru'} &bull; {item.hari}
                       </p>
                     </div>
-                    <div className="text-right shrink-0">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold font-mono tabular-nums">
-                        {item.jam_kehadiran}
-                      </span>
+                    <div className="text-right shrink-0 space-y-1">
+                      {(() => {
+                        const info = classifyPiketPunctuality(item.jam_kehadiran);
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold font-mono tabular-nums ${
+                              info.isOnTime
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                : 'bg-amber-50 border-amber-200 text-amber-800'
+                            }`}
+                          >
+                            {item.jam_kehadiran}
+                          </span>
+                        );
+                      })()}
+                      <p
+                        className={`text-[10px] font-bold ${
+                          classifyPiketPunctuality(item.jam_kehadiran).isOnTime
+                            ? 'text-emerald-600'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {classifyPiketPunctuality(item.jam_kehadiran).shortLabel}
+                      </p>
                       {item.jarak_meter !== undefined && (
-                        <p className="text-[10px] text-slate-400 mt-0.5 tabular-nums">
+                        <p className="text-[10px] text-slate-400 tabular-nums">
                           {formatDistance(item.jarak_meter)}
                         </p>
                       )}
@@ -1395,14 +1539,16 @@ export const PiketView: React.FC<PiketViewProps> = ({
                   dari {activeTeacherCount || teacherSummaryList.length} pendidik
                 </span>
               </div>
-              <div className="col-span-2 sm:col-span-1 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 block">
-                  Mode Rekap
+              <div className="col-span-2 sm:col-span-1 p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/80">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-amber-700 block">
+                  Ketepatan Waktu ({PIKET_START_LABEL}–{PIKET_ONTIME_END_LABEL})
                 </span>
-                <span className="text-base sm:text-lg font-black text-slate-900 capitalize mt-0.5 block">
-                  {rekapMode === 'harian' ? 'Harian' : rekapMode === 'bulanan' ? 'Bulanan' : 'Tahunan'}
+                <span className="text-xl sm:text-2xl font-black text-slate-900 tabular-nums">
+                  {filteredReportRows.length > 0 ? `${reportPunctualityStats.rate}%` : '-'}
                 </span>
-                <span className="text-[11px] text-slate-500 block">Sumber: Sheet &ldquo;Piket&rdquo;</span>
+                <span className="text-[11px] text-amber-800/80 block">
+                  Tepat: {reportPunctualityStats.onTime} &bull; Terlambat: {reportPunctualityStats.late}
+                </span>
               </div>
             </div>
           </div>
@@ -1435,6 +1581,7 @@ export const PiketView: React.FC<PiketViewProps> = ({
                             </th>
                           ))}
                         <th className="py-3 px-3.5 text-center whitespace-nowrap">Total Hadir</th>
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap">Tepat Waktu</th>
                         <th className="py-3 px-3.5 text-right whitespace-nowrap">Kehadiran Terakhir</th>
                       </tr>
                     </thead>
@@ -1466,6 +1613,16 @@ export const PiketView: React.FC<PiketViewProps> = ({
                             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-extrabold text-[11px] tabular-nums">
                               {t.total} hari
                             </span>
+                          </td>
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-teal-800 font-bold text-[10.5px] tabular-nums">
+                              {t.onTimeCount} tepat
+                            </span>
+                            {t.lateCount > 0 && (
+                              <span className="ml-1 inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[10.5px] tabular-nums">
+                                {t.lateCount} terlambat
+                              </span>
+                            )}
                           </td>
                           <td className="py-3 px-3.5 text-right text-slate-600 whitespace-nowrap tabular-nums">
                             <span className="font-semibold">{formatTanggalIndo(t.lastDate)}</span>
@@ -1537,10 +1694,30 @@ export const PiketView: React.FC<PiketViewProps> = ({
                             {formatTanggalIndo(item.tanggal)}
                           </td>
                           <td className="py-3.5 px-3.5 whitespace-nowrap">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold font-mono text-[11px] tabular-nums">
-                              <Clock className="w-3 h-3 shrink-0" />
-                              {item.jam_kehadiran || '-'} WIB
-                            </span>
+                            {(() => {
+                              const info = classifyPiketPunctuality(item.jam_kehadiran);
+                              return (
+                                <div className="flex flex-col items-start gap-0.5">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold font-mono text-[11px] tabular-nums ${
+                                      info.isOnTime
+                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                                    }`}
+                                  >
+                                    <Clock className="w-3 h-3 shrink-0" />
+                                    {item.jam_kehadiran || '-'} WIB
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-bold ${
+                                      info.isOnTime ? 'text-emerald-600' : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {info.shortLabel}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-3.5 px-3.5 text-center tabular-nums text-slate-600 font-medium">
                             {item.jarak_meter !== undefined ? formatDistance(item.jarak_meter) : '-'}
@@ -1577,9 +1754,29 @@ export const PiketView: React.FC<PiketViewProps> = ({
                             {item.mapel || 'Guru'} &bull; NIK: {item.nip}
                           </p>
                         </div>
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold font-mono text-[11px] shrink-0 tabular-nums">
-                          {item.jam_kehadiran} WIB
-                        </span>
+                        {(() => {
+                          const info = classifyPiketPunctuality(item.jam_kehadiran);
+                          return (
+                            <div className="text-right shrink-0">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-bold font-mono text-[11px] tabular-nums ${
+                                  info.isOnTime
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                                }`}
+                              >
+                                {item.jam_kehadiran} WIB
+                              </span>
+                              <span
+                                className={`block text-[10px] font-bold mt-0.5 ${
+                                  info.isOnTime ? 'text-emerald-600' : 'text-amber-700'
+                                }`}
+                              >
+                                {info.shortLabel}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
                       <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px] text-slate-600">
                         <span className="font-semibold">
